@@ -107,7 +107,7 @@ private struct GeneralTab: View {
                 row("Download Speed", Fmt.speedAlways(torrent.dlspeed))
                 row("Upload Speed", Fmt.speedAlways(torrent.upspeed))
                 row("ETA", torrent.isComplete ? "—" : Fmt.eta(torrent.eta))
-                row("Connections", "\(torrent.connections) (limit \(torrent.connectionsLimit))")
+                row("Connections", torrent.connectionsLimit > 0 ? "\(torrent.connections) (limit \(torrent.connectionsLimit))" : "\(torrent.connections)")
                 row("Seeds", "\(torrent.numSeeds) of \(torrent.numComplete)")
                 row("Peers", "\(torrent.numLeechs) of \(torrent.numIncomplete)")
                 row("Availability", torrent.availability < 0 ? "—" : String(format: "%.2f", torrent.availability))

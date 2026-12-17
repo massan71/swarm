@@ -292,16 +292,17 @@ final class AppModel {
                     fetchErrors.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
+            let (linkList, fileList) = (links, files)
             let result: (added: [String], errors: [String]) = await engine { s in
                 let o = TKAddOptions()
                 o.savePath = request.savePath
                 o.stopped = request.stopped
                 o.sequential = request.sequential
                 var added: [String] = [], errors: [String] = []
-                for link in links {
+                for link in linkList {
                     do { added.append(try s.addMagnet(link, options: o)) } catch { errors.append(error.localizedDescription) }
                 }
-                for data in files {
+                for data in fileList {
                     do { added.append(try s.addTorrentData(data, options: o)) } catch { errors.append(error.localizedDescription) }
                 }
                 return (added, errors)

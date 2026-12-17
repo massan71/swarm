@@ -453,7 +453,8 @@ static NSString *StateOf(lt::torrent_status const &st) {
 
 - (NSArray<TKTorrentStatus *> *)torrents {
     std::vector<lt::torrent_status> list = _ses->get_torrent_status([](lt::torrent_status const &) { return true; },
-                             lt::torrent_handle::query_name | lt::torrent_handle::query_save_path | lt::torrent_handle::query_torrent_file);
+                             lt::torrent_handle::query_name | lt::torrent_handle::query_save_path | lt::torrent_handle::query_torrent_file
+                                 | lt::torrent_handle::query_distributed_copies);
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:list.size()];
     for (auto const &st : list) {
         TKTorrentStatus *t = [TKTorrentStatus new];
@@ -465,17 +466,18 @@ static NSString *StateOf(lt::torrent_status const &st) {
         t.errorMessage = st.errc ? S(st.errc.message()) : @"";
         t.wantedSize = st.total_wanted;
         t.wantedDone = st.total_wanted_done;
-        t.allTimeDownload = st.all_time_download;
-        t.allTimeUpload = st.all_time_upload;
+        t.allTimeDownload = std::max(st.all_time_download, st.total_payload_download);
+        t.allTimeUpload = std::max(st.all_time_upload, st.total_payload_upload);
         t.sessionDownload = st.total_payload_download;
         t.sessionUpload = st.total_payload_upload;
         t.wasted = st.total_failed_bytes + st.total_redundant_bytes;
-        t.downloadRate = st.download_payload_rate;
-        t.uploadRate = st.upload_payload_rate;
+        bool const isPaused = static_cast<bool>(st.flags & lt::torrent_flags::paused);
+        t.downloadRate = isPaused ? 0 : st.download_payload_rate;
+        t.uploadRate = isPaused ? 0 : st.upload_payload_rate;
         t.progress = st.has_metadata ? (st.total_wanted > 0 ? double(st.total_wanted_done) / double(st.total_wanted) : 1.0) : 0.0;
         if (st.is_finished || st.is_seeding) t.progress = 1.0;
         int64_t const left = st.total_wanted - st.total_wanted_done;
-        t.eta = (st.download_payload_rate > 0 && left > 0) ? left / st.download_payload_rate : 8640000;
+        t.eta = (t.downloadRate > 0 && left > 0) ? left / t.downloadRate : 8640000;
         int64_t const base = st.all_time_download > 0 ? st.all_time_download : st.total_done;
         t.ratio = base > 0 ? MIN(9999.0, double(st.all_time_upload) / double(base)) : (st.all_time_upload > 0 ? 9999.0 : 0.0);
         t.availability = st.distributed_copies;
@@ -586,17 +588,17 @@ static NSString *StateOf(lt::torrent_status const &st) {
                 updating |= ih.updating;
                 if (ih.last_error) {
                     failing = true;
-                    message = ih.last_error.message();
+                    if (!working) message = ih.last_error.message();
                 } else if (ih.start_sent || ih.scrape_complete >= 0) {
                     working = true;
-                    if (!ih.message.empty()) message = ih.message;
+                    message = ih.message;
                 }
                 seeds = std::max(seeds, ih.scrape_complete);
                 leeches = std::max(leeches, ih.scrape_incomplete);
                 downloaded = std::max(downloaded, ih.scrape_downloaded);
             }
         }
-        t.status = updating ? 3 : (working ? 2 : (failing ? 4 : 1));
+        t.status = working ? 2 : (updating ? 3 : (failing ? 4 : 1));
         t.seeds = seeds;
         t.leeches = leeches;
         t.downloaded = downloaded;
