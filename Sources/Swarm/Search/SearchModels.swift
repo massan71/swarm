@@ -76,7 +76,13 @@ struct SearchResult: Identifiable, Hashable, Sendable {
     }
 
     /// Combine the same torrent found by several sources.
+    /// Hand-curated catalogues whose titles are the official release names.
+    static let curatedSources: Set<String> = ["FOSS Torrents", "Academic Torrents"]
+
     mutating func merge(_ other: SearchResult) {
+        if Self.curatedSources.isDisjoint(with: sources), !Self.curatedSources.isDisjoint(with: other.sources) {
+            name = other.name
+        }
         sources = Array(Set(sources + other.sources)).sorted()
         seeders = max(seeders, other.seeders)
         leechers = max(leechers, other.leechers)

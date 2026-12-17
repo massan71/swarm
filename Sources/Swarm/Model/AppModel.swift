@@ -148,7 +148,14 @@ final class AppModel {
             return NetworkInterface.exists(pv.bindInterface) ? ("Bound to \(pv.bindInterface)", true) : ("\(pv.bindInterface) down: transfers paused", false)
         }
         if pv.proxyType != .none {
-            let name = VPNPreset.find(pv.vpnPreset)?.name ?? pv.proxyType.title
+            let preset = VPNPreset.find(pv.vpnPreset)
+            let name = preset?.name ?? pv.proxyType.title
+            if preset?.needsLogin == true && pv.proxyUsername.isEmpty {
+                return ("\(name): enter login. Transfers blocked", false)
+            }
+            if server.connectionStatus == "disconnected" {
+                return ("Proxy: \(name), not connecting", false)
+            }
             return ("Proxy: \(name)", true)
         }
         return nil
@@ -161,6 +168,7 @@ final class AppModel {
             while !Task.isCancelled {
                 await self?.refresh()
                 self?.checkVPNInterface()
+                if let self, self.server.dhtNodes >= 20 { self.searchEngine.dhtBecameAvailable() }
                 try? await Task.sleep(for: .seconds(1))
             }
         }

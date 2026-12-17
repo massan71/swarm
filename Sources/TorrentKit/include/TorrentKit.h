@@ -191,6 +191,8 @@ NS_SWIFT_SENDABLE
 
 /// The v1 info-hash (or truncated v2) of a .torrent file, or nil if it can't be parsed.
 + (nullable NSString *)infoHashOfTorrentData:(NSData *)data;
+/// Total size of the files in a .torrent, or -1 if it can't be parsed.
++ (int64_t)totalSizeOfTorrentData:(NSData *)data;
 
 /// Saves resume data for every torrent and session state, then stops the engine. Blocks (≤10 s).
 - (void)shutdown;

@@ -151,7 +151,7 @@ struct StatusBar: View {
             if let p = model.peerPrivacyStatus {
                 Label(p.text, systemImage: p.ok ? "lock.shield.fill" : "exclamationmark.shield.fill")
                     .foregroundStyle(p.ok ? .green : .red)
-                    .help(p.ok ? "Peer traffic is protected" : "The VPN tunnel is down. Nothing is sent until it comes back (kill switch).")
+                    .help(p.ok ? "Peer traffic is protected" : "Nothing is sent outside the VPN, so transfers wait until it connects. Check Settings → Privacy.")
             }
             if model.privacy.torForSearch {
                 Label(model.tor.statusText, systemImage: "network.badge.shield.half.filled")

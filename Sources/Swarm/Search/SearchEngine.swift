@@ -29,7 +29,7 @@ enum SearchRanking {
         if r.webSeeded { s += 3 }
         if r.downloads > 0 { s += 2 * log10(Double(r.downloads)) }
         // Hand-curated catalogues: every entry is an official release or dataset.
-        if r.sources.contains(where: { $0 == "FOSS Torrents" || $0 == "Academic Torrents" }) { s += 12 }
+        if r.sources.contains(where: SearchResult.curatedSources.contains) { s += 12 }
         if r.sources.count > 1 { s += 4 }
         return s
     }
@@ -67,6 +67,12 @@ final class SearchEngine {
     var selection: Set<String> = []
 
     @ObservationIgnored private var dhtTask: Task<Void, Never>?
+    /// A swarm check was skipped because the DHT wasn't ready; run it once it is.
+    private(set) var dhtCheckPending = false
+
+    func dhtBecameAvailable() {
+        if dhtCheckPending && !isCheckingDHT { checkSwarmsOnDHT() }
+    }
 
     init() {
         var saved = (UserDefaults.standard.data(forKey: "searchProviders"))
@@ -176,6 +182,7 @@ final class SearchEngine {
 
     func clear() {
         cancel()
+        dhtCheckPending = false
         results = []
         states = [:]
         lastQuery = ""
@@ -225,13 +232,21 @@ final class SearchEngine {
             }
             guard !Task.isCancelled else { return }
             let hashes = Array(results.sorted { $0.relevance > $1.relevance }.compactMap(\.infoHash).prefix(150))
-            guard !hashes.isEmpty else { isCheckingDHT = false; return }
+            // No DHT (offline, or a proxy/VPN that isn't connected): swarm sizes stay unknown, not "dead".
+            guard !hashes.isEmpty, AppModel.shared.server.dhtNodes >= 20 else {
+                dhtCheckPending = !hashes.isEmpty
+                isCheckingDHT = false
+                return
+            }
+            dhtCheckPending = false
+            var anyAnswer = false
             await AppModel.shared.engine { $0.lookupDHTPeers(forInfoHashes: hashes) }
             for round in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(round < 5 ? 1000 : 2000))
                 guard !Task.isCancelled else { return }
                 let counts = await AppModel.shared.engine { $0.dhtPeerCounts(forInfoHashes: hashes) } ?? [:]
                 guard !counts.isEmpty else { continue }
+                anyAnswer = true
                 let tokens = SearchRanking.tokens(lastQuery)
                 let phrase = lastQuery.lowercased()
                 results = results.map { r in
@@ -242,13 +257,14 @@ final class SearchEngine {
                     return r
                 }
             }
-            // Anything the DHT never answered for has no live swarm right now.
-            results = results.map { r in
+            // Anything the DHT never answered for has no live swarm right now
+            // (only meaningful if the DHT answered for something at all).
+            if anyAnswer { results = results.map { r in
                 guard r.infoHash != nil, r.dhtPeers < 0 else { return r }
                 var r = r
                 r.dhtPeers = 0
                 return r
-            }
+            } }
             isCheckingDHT = false
         }
     }
@@ -285,8 +301,24 @@ final class SearchEngine {
               let hash = TKSession.infoHash(ofTorrentData: data) else { return nil }
         let link = Magnet.make(hash: hash, name: r.name)
         if let i = results.firstIndex(where: { $0.id == r.id }) {
-            results[i].magnet = link
-            results[i].infoHash = hash
+            var resolved = results[i]
+            resolved.magnet = link
+            resolved.infoHash = hash
+            if resolved.size < 0 { resolved.size = TKSession.totalSize(ofTorrentData: data) }
+            let tokens = SearchRanking.tokens(lastQuery), phrase = lastQuery.lowercased()
+            if let j = results.firstIndex(where: { $0.id != r.id && $0.infoHash == hash }) {
+                // Another source already has this torrent: fold this one into it.
+                var other = results[j]
+                other.merge(resolved)
+                other.relevance = SearchRanking.score(other, tokens: tokens, phrase: phrase)
+                results[j] = other
+                results.remove(at: i)
+                if selection.remove(r.id) != nil { selection.insert(other.id) }
+            } else {
+                resolved.id = hash
+                results[i] = resolved
+                if selection.remove(r.id) != nil { selection.insert(hash) }
+            }
         }
         return link
     }

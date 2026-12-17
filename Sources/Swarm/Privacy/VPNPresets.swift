@@ -78,6 +78,12 @@ struct VPNPreset: Identifiable, Hashable {
     ]
 
     static func find(_ id: String) -> VPNPreset? { all.first { $0.id == id } }
+
+    /// Proxy presets that refuse connections without the provider's service credentials.
+    var needsLogin: Bool {
+        if case .socks5 = method { return id != "mullvad" }
+        return false
+    }
 }
 
 extension NetworkInterface {

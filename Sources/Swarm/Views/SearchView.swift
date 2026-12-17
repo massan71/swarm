@@ -105,6 +105,12 @@ private struct SourceStatusRow: View {
                     .background(Capsule().fill(.quaternary))
                     .help({ if case .failed(let m) = engine.states[p.id] { return m } else { return p.summary } }())
                 }
+                if engine.dhtCheckPending {
+                    Label("Waiting for the DHT to check swarms…", systemImage: "antenna.radiowaves.left.and.right.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                }
                 if engine.isCheckingDHT {
                     HStack(spacing: 4) {
                         ProgressView().controlSize(.mini)
@@ -211,7 +217,7 @@ private struct ResultsTable: View {
             TableColumn("Leechers", value: \SearchResult.leechKey) { r in Text(r.leechers >= 0 ? "\(r.leechers)" : "—") }
                 .width(min: 44, ideal: 60)
             TableColumn("DHT Peers", value: \SearchResult.dhtKey) { r in
-                Text(r.dhtPeers >= 0 ? "\(r.dhtPeers)" : (r.infoHash == nil ? "—" : "…"))
+                Text(r.dhtPeers >= 0 ? "\(r.dhtPeers)" : (r.infoHash == nil ? "—" : (engine.isCheckingDHT || engine.dhtCheckPending ? "…" : "?")))
                     .foregroundStyle(r.dhtPeers > 0 ? .primary : .secondary)
                     .help("Peers found by a live DHT lookup")
             }

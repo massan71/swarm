@@ -776,6 +776,16 @@ static NSString *StateOf(lt::torrent_status const &st) {
     }
 }
 
++ (int64_t)totalSizeOfTorrentData:(NSData *)data {
+    try {
+        lt::span<char const> buf(static_cast<char const *>(data.bytes), static_cast<std::ptrdiff_t>(data.length));
+        lt::add_torrent_params atp = lt::load_torrent_buffer(buf);
+        return atp.ti ? atp.ti->total_size() : -1;
+    } catch (...) {
+        return -1;
+    }
+}
+
 // MARK: Shutdown
 
 - (void)shutdown {
