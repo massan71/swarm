@@ -8,6 +8,11 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.sidebar) {
+            Section {
+                Label("Search", systemImage: "magnifyingglass")
+                    .badge(model.searchEngine.results.count)
+                    .tag(SidebarItem.search)
+            }
             Section("Status") {
                 ForEach(StatusFilter.allCases) { f in
                     Label(f.title, systemImage: f.symbol)

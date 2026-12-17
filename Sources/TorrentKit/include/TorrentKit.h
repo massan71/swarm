@@ -37,6 +37,15 @@ typedef NS_ENUM(NSInteger, TKEncryption) {
 @property (nonatomic) NSInteger maxActiveDownloads;
 @property (nonatomic) NSInteger maxActiveUploads;
 @property (nonatomic) NSInteger maxActiveTorrents;
+// Privacy
+@property (nonatomic) NSInteger proxyType;              // 0 none, 1 SOCKS5, 2 HTTP
+@property (nonatomic, copy) NSString *proxyHost;
+@property (nonatomic) NSInteger proxyPort;
+@property (nonatomic, copy) NSString *proxyUsername;
+@property (nonatomic, copy) NSString *proxyPassword;
+@property (nonatomic) BOOL anonymousMode;               // no client id/version, no local IP to trackers
+/// Bind listening and outgoing connections to this interface (e.g. "utun4"); empty = all.
+@property (nonatomic, copy) NSString *networkInterface;
 @end
 
 @interface TKAddOptions : NSObject
@@ -171,6 +180,17 @@ NS_SWIFT_SENDABLE
 - (void)setPriority:(int)priority forFiles:(NSArray<NSNumber *> *)indices inTorrent:(NSString *)hash;
 - (NSArray<TKTracker *> *)trackersForTorrent:(NSString *)hash;
 - (NSArray<TKPeer *> *)peersForTorrent:(NSString *)hash;
+
+// MARK: DHT swarm lookups
+
+/// Asks the DHT which peers are in each swarm (BEP 5 get_peers). Answers arrive over a few
+/// seconds and accumulate; read them with -dhtPeerCountsForInfoHashes:.
+- (void)lookupDHTPeersForInfoHashes:(NSArray<NSString *> *)hashes;
+/// Unique peers seen so far per info-hash (only hashes with at least one answer are present).
+- (NSDictionary<NSString *, NSNumber *> *)dhtPeerCountsForInfoHashes:(NSArray<NSString *> *)hashes;
+
+/// The v1 info-hash (or truncated v2) of a .torrent file, or nil if it can't be parsed.
++ (nullable NSString *)infoHashOfTorrentData:(NSData *)data;
 
 /// Saves resume data for every torrent and session state, then stops the engine. Blocks (≤10 s).
 - (void)shutdown;

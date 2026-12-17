@@ -32,6 +32,12 @@ final class AppModel {
     var tags: [String] { library.tags }
     var defaultSavePath: String { prefs.savePath }
 
+    // Search & privacy
+    let searchEngine = SearchEngine()
+    let tor = TorManager()
+    private(set) var privacy = PrivacySettings.load()
+    @ObservationIgnored private var appliedInterface: String?
+
     // UI state
     var sidebar: SidebarItem? = .status(.all)
     var search = ""
@@ -53,7 +59,10 @@ final class AppModel {
         guard session == nil else { return }
         do {
             try FileManager.default.createDirectory(at: Self.stateDirectory, withIntermediateDirectories: true)
-            let s = try TKSession(stateDirectory: Self.stateDirectory.appending(path: "Engine").path, settings: prefs.sessionSettings)
+            let s = try TKSession(stateDirectory: Self.stateDirectory.appending(path: "Engine").path, settings: engineSettings())
+            appliedInterface = privacy.resolvedInterface
+            SearchNetwork.setTorRequired(privacy.torForSearch)
+            if privacy.torForSearch { tor.start() }
             s.errorHandler = { message in
                 Task { @MainActor in AppModel.shared.lastError = message }
             }
@@ -72,6 +81,7 @@ final class AppModel {
     /// Saves resume data and stops the engine. Called on quit.
     func shutdown() {
         pollTask?.cancel()
+        tor.stop()
         library.save()
         session?.shutdown()
         session = nil
@@ -83,8 +93,65 @@ final class AppModel {
         guard p != prefs else { return }
         prefs = p
         p.save()
-        session?.apply(p.sessionSettings)
+        session?.apply(engineSettings())
         server.altSpeedEnabled = p.altSpeedEnabled
+    }
+
+    /// Engine preferences plus the privacy layer (proxy, interface binding, anonymous mode).
+    private func engineSettings() -> TKSettings {
+        let s = prefs.sessionSettings
+        let pv = privacy
+        s.proxyType = pv.proxyType.rawValue
+        s.proxyHost = pv.proxyHost
+        s.proxyPort = pv.proxyPort
+        s.proxyUsername = pv.proxyUsername
+        s.proxyPassword = pv.proxyType == .none ? "" : pv.proxyPassword
+        s.anonymousMode = pv.anonymousMode
+        s.networkInterface = pv.resolvedInterface
+        return s
+    }
+
+    func updatePrivacy(_ change: (inout PrivacySettings) -> Void) {
+        var p = privacy
+        change(&p)
+        guard p != privacy else { return }
+        let torChanged = p.torForSearch != privacy.torForSearch
+        privacy = p
+        p.save()
+        SearchNetwork.setTorRequired(p.torForSearch)
+        if torChanged { p.torForSearch ? tor.start() : tor.stop() }
+        appliedInterface = p.resolvedInterface
+        session?.apply(engineSettings())
+    }
+
+    /// Re-applies settings after a password change (stored in the keychain, not in `privacy`).
+    func reapplyPrivacy() { session?.apply(engineSettings()) }
+
+    /// In automatic VPN mode, follow the tunnel as it comes and goes.
+    private func checkVPNInterface() {
+        guard privacy.bindInterface == NetworkInterface.automaticVPN else { return }
+        let now = privacy.resolvedInterface
+        if now != appliedInterface {
+            appliedInterface = now
+            session?.apply(engineSettings())
+        }
+    }
+
+    /// Short description of how peer traffic is protected, for the status bar.
+    var peerPrivacyStatus: (text: String, ok: Bool)? {
+        let pv = privacy
+        if pv.bindInterface == NetworkInterface.automaticVPN {
+            if let t = NetworkInterface.activeVPNTunnel() { return ("VPN: \(t.name)", true) }
+            return ("VPN down: transfers paused", false)
+        }
+        if !pv.bindInterface.isEmpty {
+            return NetworkInterface.exists(pv.bindInterface) ? ("Bound to \(pv.bindInterface)", true) : ("\(pv.bindInterface) down: transfers paused", false)
+        }
+        if pv.proxyType != .none {
+            let name = VPNPreset.find(pv.vpnPreset)?.name ?? pv.proxyType.title
+            return ("Proxy: \(name)", true)
+        }
+        return nil
     }
 
     // MARK: - Polling
@@ -93,6 +160,7 @@ final class AppModel {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
+                self?.checkVPNInterface()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -150,6 +218,7 @@ final class AppModel {
         case .status(let f): list = list.filter(f.matches)
         case .category(let c): list = list.filter { $0.category == c }
         case .tag(let tag): list = list.filter { $0.tags.contains(tag) }
+        case .search: break
         case nil: break
         }
         let q = search.trimmingCharacters(in: .whitespaces)
@@ -162,6 +231,7 @@ final class AppModel {
         case .status(let f): torrents.values.filter(f.matches).count
         case .category(let c): torrents.values.filter { $0.category == c }.count
         case .tag(let t): torrents.values.filter { $0.tags.contains(t) }.count
+        case .search: 0
         }
     }
 
@@ -283,11 +353,7 @@ final class AppModel {
                     continue
                 }
                 do {
-                    let (data, resp) = try await URLSession.shared.data(from: url)
-                    if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        throw URLError(.badServerResponse)
-                    }
-                    files.append(data)
+                    files.append(try await SearchNetwork.data(from: url))
                 } catch {
                     fetchErrors.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }

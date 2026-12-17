@@ -21,6 +21,34 @@ data handling), TorrentKit follows qBittorrent's behaviour.
 - Resume data saved on changes, every 5 minutes and on quit; restored at launch
 - Menu bar extra, Dock badge, completion notifications; keeps seeding when the window is closed
 
+### Search
+
+- One search box over every source at once; results stream in as each source answers
+- Duplicates merged by info-hash across sources; ranking combines text match, swarm size,
+  popularity and source quality
+- Live swarm health: every result's info-hash is looked up on the DHT through the embedded engine
+  (for `.torrent`-only results the file is fetched to read its hash), shown as a peer count and health dot
+- Sources: Internet Archive (web-seeded, so downloads start even with no peers), Academic Torrents
+  and FOSS Torrents (whole catalogues cached locally for a day, searchable offline), plus any number
+  of Torznab indexers (Jackett, Prowlarr). Indexer API keys are kept in the keychain
+- Filters (category, minimum peers, hide dead, hide already added), search history, magnet copy,
+  download with or without options
+- Unlike qBittorrent's search there is no Python runtime or plugin scripts
+
+### Privacy
+
+- **Tor for search**: Swarm ships its own Tor client. Searches, catalogue updates and `.torrent`
+  downloads go through it with per-destination circuits and a generic User-Agent; nothing is sent
+  until Tor is connected. Indexers on localhost or your LAN connect directly. Tor stops with Swarm
+- **VPN presets** for peer traffic. NordVPN, PIA, IPVanish, TorGuard and Mullvad use the provider's
+  SOCKS5 proxy (torrent traffic only). Proton VPN, ExpressVPN, Surfshark, CyberGhost, Windscribe
+  and AirVPN bind to the VPN app's tunnel. Custom proxy (SOCKS5/HTTP) and custom interface are also available
+- **Kill switch**: bound to a tunnel (or "Automatic", which follows whichever VPN tunnel is up),
+  the engine cannot open any socket while the VPN is down
+- **Anonymous mode**: no client name or version, no local IP sent to trackers
+- BitTorrent itself is deliberately not routed over Tor: it is slow, burdens the network and
+  leaks addresses through DHT and peer exchange
+
 ## Architecture
 
 ```
@@ -31,6 +59,8 @@ Sources/Swarm/
   Model/AppModel.swift         app state; polls the session off the main thread
   Model/Preferences.swift      engine preferences + categories/tags store
   Model/Models.swift           Swift value types for the UI
+  Search/                      providers (Internet Archive, catalogues, Torznab), ranking, DHT checks
+  Privacy/                     Tor client manager, proxy/VPN settings and presets, interface discovery
   Views/                       SwiftUI views
 Sources/torrentkit-smoke/      headless engine test
 ```
@@ -43,7 +73,7 @@ state; `resume/*.fastresume` holds one file per torrent, in libtorrent's format)
 Requirements: macOS 14+, Xcode 16+ (Swift 6 toolchain), Homebrew.
 
 ```bash
-brew install libtorrent-rasterbar
+brew install libtorrent-rasterbar tor
 
 # Self-contained app -> build/Swarm.app (libtorrent + OpenSSL copied into Contents/Frameworks)
 ./scripts/bundle.sh
@@ -54,6 +84,9 @@ swift run Swarm
 # Engine smoke tests (download + remove, and restart/restore)
 swift run torrentkit-smoke <torrent-url-or-magnet> /tmp/dl 30
 swift run torrentkit-smoke --persist
+
+# Search self-test: real search over all sources + DHT checks (add --tor, --killswitch)
+build/Swarm.app/Contents/MacOS/Swarm --selftest-search "debian" --tor --killswitch
 ```
 
 `Package.swift` reads libtorrent from `/opt/homebrew/opt/libtorrent-rasterbar`; set

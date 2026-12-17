@@ -37,11 +37,23 @@ bundle_deps() {
 
 bundle_deps "$APP/Contents/MacOS/Swarm"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Swarm" 2>/dev/null || true
+
+# Tor client for private search (optional: brew install tor).
+TOR_BIN="${TOR_BIN:-$(command -v tor || true)}"
+if [ -n "$TOR_BIN" ]; then
+  cp -L "$TOR_BIN" "$APP/Contents/MacOS/tor"
+  chmod u+w "$APP/Contents/MacOS/tor"
+  bundle_deps "$APP/Contents/MacOS/tor"
+  install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/tor" 2>/dev/null || true
+else
+  echo "warning: tor not found; Search via Tor will be unavailable in this build" >&2
+fi
 for lib in "$FW"/*.dylib; do
   install_name_tool -add_rpath "@loader_path" "$lib" 2>/dev/null || true
 done
 
 codesign --force --sign - "$FW"/*.dylib
+[ -f "$APP/Contents/MacOS/tor" ] && codesign --force --sign - "$APP/Contents/MacOS/tor"
 codesign --force --sign - "$APP"
 
 echo "Bundled: $(ls "$FW" | tr '\n' ' ')"

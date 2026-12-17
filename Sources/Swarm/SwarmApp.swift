@@ -36,6 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated { AppModel.shared.start() }
+        if let i = CommandLine.arguments.firstIndex(of: "--selftest-search"), i + 1 < CommandLine.arguments.count {
+            let q = CommandLine.arguments[i + 1]
+            let viaTor = CommandLine.arguments.contains("--tor")
+            Task { @MainActor in await SearchSelfTest.run(q, viaTor: viaTor) }
+        }
         // Quit cleanly (and stop the engine) on SIGTERM/SIGINT too.
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)

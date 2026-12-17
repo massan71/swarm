@@ -35,6 +35,36 @@ struct MainView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 300)
         } detail: {
+            if model.sidebar == .search {
+                SearchView()
+                    .safeAreaInset(edge: .bottom, spacing: 0) { StatusBar() }
+            } else {
+                torrentDetail
+            }
+        }
+        .searchable(text: $model.search, placement: .toolbar, prompt: model.sidebar == .search ? "Filter results" : "Filter torrents")
+        .toolbar { MainToolbar() }
+        .sheet(isPresented: $model.showAddSheet) { AddTorrentView(prefill: model.addSheetPrefill) }
+        .confirmationDialog(
+            removalTitle,
+            isPresented: Binding(get: { model.pendingRemoval != nil }, set: { if !$0 { model.pendingRemoval = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove") { if let ids = model.pendingRemoval { model.remove(ids, deleteFiles: false) } }
+            Button("Remove and Delete Files", role: .destructive) { if let ids = model.pendingRemoval { model.remove(ids, deleteFiles: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removing keeps downloaded data on disk unless you also delete the files.")
+        }
+        .alert("Something went wrong", isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.lastError ?? "")
+        }
+    }
+
+    @ViewBuilder private var torrentDetail: some View {
+        @Bindable var model = model
             TorrentTableView()
                 .overlay {
                     if model.torrents.isEmpty {
@@ -65,26 +95,6 @@ struct MainView: View {
                     InspectorView()
                         .inspectorColumnWidth(min: 280, ideal: 340, max: 520)
                 }
-        }
-        .searchable(text: $model.search, placement: .toolbar, prompt: "Filter torrents")
-        .toolbar { MainToolbar() }
-        .sheet(isPresented: $model.showAddSheet) { AddTorrentView(prefill: model.addSheetPrefill) }
-        .confirmationDialog(
-            removalTitle,
-            isPresented: Binding(get: { model.pendingRemoval != nil }, set: { if !$0 { model.pendingRemoval = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove") { if let ids = model.pendingRemoval { model.remove(ids, deleteFiles: false) } }
-            Button("Remove and Delete Files", role: .destructive) { if let ids = model.pendingRemoval { model.remove(ids, deleteFiles: true) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Removing keeps downloaded data on disk unless you also delete the files.")
-        }
-        .alert("Something went wrong", isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.lastError ?? "")
-        }
     }
 
     private var removalTitle: String {
@@ -138,6 +148,15 @@ struct StatusBar: View {
             }
             .help(s.connectionStatus == "firewalled" ? "Incoming connections are blocked; speeds may be lower." : "Network status")
             Text("DHT: \(s.dhtNodes) nodes")
+            if let p = model.peerPrivacyStatus {
+                Label(p.text, systemImage: p.ok ? "lock.shield.fill" : "exclamationmark.shield.fill")
+                    .foregroundStyle(p.ok ? .green : .red)
+                    .help(p.ok ? "Peer traffic is protected" : "The VPN tunnel is down. Nothing is sent until it comes back (kill switch).")
+            }
+            if model.privacy.torForSearch {
+                Label(model.tor.statusText, systemImage: "network.badge.shield.half.filled")
+                    .foregroundStyle(model.tor.isReady ? .purple : .secondary)
+            }
             if s.freeSpace >= 0 { Text("Free: \(Fmt.bytes(s.freeSpace))") }
             Spacer()
             if s.altSpeedEnabled { Image(systemName: "tortoise.fill").foregroundStyle(.orange).help("Alternative speed limits on") }

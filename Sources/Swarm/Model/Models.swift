@@ -181,6 +181,7 @@ enum SidebarItem: Hashable {
     case status(StatusFilter)
     case category(String)   // "" = uncategorized
     case tag(String)
+    case search
 }
 
 struct ServerState {

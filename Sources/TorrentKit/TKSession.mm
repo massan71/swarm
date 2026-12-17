@@ -6,6 +6,8 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <libtorrent/alert_types.hpp>
@@ -125,6 +127,11 @@ static NSString *StateOf(lt::torrent_status const &st) {
         _maxActiveDownloads = 3;
         _maxActiveUploads = 3;
         _maxActiveTorrents = 5;
+        _proxyHost = @"";
+        _proxyPort = 1080;
+        _proxyUsername = @"";
+        _proxyPassword = @"";
+        _networkInterface = @"";
     }
     return self;
 }
@@ -133,6 +140,9 @@ static NSString *StateOf(lt::torrent_status const &st) {
     c.listenPort = _listenPort; c.downloadLimit = _downloadLimit; c.uploadLimit = _uploadLimit;
     c.dht = _dht; c.lsd = _lsd; c.upnp = _upnp; c.encryption = _encryption; c.queueing = _queueing;
     c.maxActiveDownloads = _maxActiveDownloads; c.maxActiveUploads = _maxActiveUploads; c.maxActiveTorrents = _maxActiveTorrents;
+    c.proxyType = _proxyType; c.proxyHost = _proxyHost; c.proxyPort = _proxyPort;
+    c.proxyUsername = _proxyUsername; c.proxyPassword = _proxyPassword;
+    c.anonymousMode = _anonymousMode; c.networkInterface = _networkInterface;
     return c;
 }
 @end
@@ -211,6 +221,8 @@ static NSString *StateOf(lt::torrent_status const &st) {
     NSString *_stateFile;
     NSString *_resumeDir;
     std::mutex _shutdownMutex;
+    std::mutex _dhtMutex;
+    std::unordered_map<std::string, std::unordered_set<std::string>> _dhtPeers;
 }
 
 - (instancetype)initWithStateDirectory:(NSString *)directory settings:(TKSettings *)settings error:(NSError **)error {
@@ -244,7 +256,8 @@ static NSString *StateOf(lt::torrent_status const &st) {
         p.set_str(lt::settings_pack::user_agent, "Swarm/0.1 libtorrent/" LIBTORRENT_VERSION);
         p.set_str(lt::settings_pack::peer_fingerprint, lt::generate_fingerprint("SW", 0, 1, 0, 0));
         p.set_int(lt::settings_pack::alert_mask,
-                  lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage);
+                  lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage
+                  | lt::alert_category::dht_operation);
         p.set_int(lt::settings_pack::alert_queue_size, 10000);
         [self fillPack:p fromSettings:settings];
         _ses = std::make_unique<lt::session>(std::move(params));
@@ -266,7 +279,29 @@ static NSString *StateOf(lt::torrent_status const &st) {
 
 - (void)fillPack:(lt::settings_pack &)p fromSettings:(TKSettings *)s {
     std::string const port = std::to_string(s.listenPort);
-    p.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:" + port + ",[::]:" + port);
+    std::string const iface = s.networkInterface.UTF8String ?: "";
+    if (iface.empty()) {
+        p.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:" + port + ",[::]:" + port);
+        p.set_str(lt::settings_pack::outgoing_interfaces, "");
+    } else {
+        // Bound to one interface (VPN tunnel): if it disappears, nothing can connect.
+        p.set_str(lt::settings_pack::listen_interfaces, iface + ":" + port);
+        p.set_str(lt::settings_pack::outgoing_interfaces, iface);
+    }
+
+    int ptype = lt::settings_pack::none;
+    bool const auth = s.proxyUsername.length > 0;
+    if (s.proxyType == 1) ptype = auth ? lt::settings_pack::socks5_pw : lt::settings_pack::socks5;
+    if (s.proxyType == 2) ptype = auth ? lt::settings_pack::http_pw : lt::settings_pack::http;
+    p.set_int(lt::settings_pack::proxy_type, ptype);
+    p.set_str(lt::settings_pack::proxy_hostname, s.proxyHost.UTF8String ?: "");
+    p.set_int(lt::settings_pack::proxy_port, static_cast<int>(s.proxyPort));
+    p.set_str(lt::settings_pack::proxy_username, s.proxyUsername.UTF8String ?: "");
+    p.set_str(lt::settings_pack::proxy_password, s.proxyPassword.UTF8String ?: "");
+    p.set_bool(lt::settings_pack::proxy_hostnames, true);
+    p.set_bool(lt::settings_pack::proxy_peer_connections, true);
+    p.set_bool(lt::settings_pack::proxy_tracker_connections, true);
+    p.set_bool(lt::settings_pack::anonymous_mode, s.anonymousMode);
     p.set_bool(lt::settings_pack::enable_dht, s.dht);
     p.set_bool(lt::settings_pack::enable_lsd, s.lsd);
     p.set_bool(lt::settings_pack::enable_upnp, s.upnp);
@@ -370,6 +405,13 @@ static NSString *StateOf(lt::torrent_status const &st) {
         [self requestSave:r->handle];
     } else if (auto *r = lt::alert_cast<lt::torrent_removed_alert>(a)) {
         [NSFileManager.defaultManager removeItemAtPath:[self resumePathFor:r->info_hashes.get_best()] error:nil];
+    } else if (auto *r = lt::alert_cast<lt::dht_get_peers_reply_alert>(a)) {
+        std::string const key = HexOf(r->info_hash).UTF8String;
+        std::lock_guard<std::mutex> lock(_dhtMutex);
+        auto it = _dhtPeers.find(key);
+        if (it != _dhtPeers.end()) {
+            for (auto const &ep : r->peers()) it->second.insert(ep.address().to_string() + ":" + std::to_string(ep.port()));
+        }
     } else if (auto *r = lt::alert_cast<lt::session_stats_alert>(a)) {
         auto const c = r->counters();
         if (_idxDht >= 0) _dhtNodes = static_cast<int>(c[_idxDht]);
@@ -697,6 +739,41 @@ static NSString *StateOf(lt::torrent_status const &st) {
 - (void)moveTorrent:(NSString *)hash toPath:(NSString *)path {
     lt::torrent_handle h = [self handleFor:hash];
     if (h.is_valid()) h.move_storage(path.UTF8String ?: ".");
+}
+
+// MARK: DHT lookups
+
+- (void)lookupDHTPeersForInfoHashes:(NSArray<NSString *> *)hashes {
+    for (NSString *hash in hashes) {
+        lt::sha1_hash h;
+        if (!ParseHex(hash, h)) continue;
+        {
+            std::lock_guard<std::mutex> lock(_dhtMutex);
+            if (_dhtPeers.size() > 5000) _dhtPeers.clear();  // bounded cache
+            _dhtPeers.try_emplace(HexOf(h).UTF8String);
+        }
+        _ses->dht_get_peers(h);
+    }
+}
+
+- (NSDictionary<NSString *, NSNumber *> *)dhtPeerCountsForInfoHashes:(NSArray<NSString *> *)hashes {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    std::lock_guard<std::mutex> lock(_dhtMutex);
+    for (NSString *hash in hashes) {
+        auto it = _dhtPeers.find(hash.lowercaseString.UTF8String ?: "");
+        if (it != _dhtPeers.end() && !it->second.empty()) out[hash] = @(it->second.size());
+    }
+    return out;
+}
+
++ (nullable NSString *)infoHashOfTorrentData:(NSData *)data {
+    try {
+        lt::span<char const> buf(static_cast<char const *>(data.bytes), static_cast<std::ptrdiff_t>(data.length));
+        lt::add_torrent_params atp = lt::load_torrent_buffer(buf);
+        return atp.ti ? HexOf(atp.ti->info_hashes().get_best()) : nil;
+    } catch (...) {
+        return nil;
+    }
 }
 
 // MARK: Shutdown

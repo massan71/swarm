@@ -6,9 +6,11 @@ struct SettingsView: View {
         TabView {
             TransferSettings().tabItem { Label("Transfers", systemImage: "arrow.up.arrow.down") }
             NetworkSettings().tabItem { Label("Network", systemImage: "network") }
+            SearchSettings().tabItem { Label("Search", systemImage: "magnifyingglass") }
+            PrivacySettingsView().tabItem { Label("Privacy", systemImage: "lock.shield") }
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
         }
-        .frame(width: 540)
+        .frame(width: 600)
         .padding(.vertical, 8)
     }
 }
