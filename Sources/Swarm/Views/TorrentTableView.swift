@@ -106,17 +106,17 @@ struct TorrentContextMenu: View {
                 }
             }
             Menu("Queue") {
-                Button("Move to Top") { model.queue(ids, "topPrio") }
-                Button("Move Up") { model.queue(ids, "increasePrio") }
-                Button("Move Down") { model.queue(ids, "decreasePrio") }
-                Button("Move to Bottom") { model.queue(ids, "bottomPrio") }
+                Button("Move to Top") { model.queue(ids, .top) }
+                Button("Move Up") { model.queue(ids, .up) }
+                Button("Move Down") { model.queue(ids, .down) }
+                Button("Move to Bottom") { model.queue(ids, .bottom) }
             }
             Button("Download in Sequential Order") { model.toggleSequential(ids) }
             Divider()
             Button("Force Recheck") { model.recheck(ids) }
             Button("Force Reannounce") { model.reannounce(ids) }
             Divider()
-            Button("Show in Finder") { model.reveal(ids) }.disabled(!model.canRevealFiles)
+            Button("Show in Finder") { model.reveal(ids) }
             Button("Copy Magnet Link") { model.copyMagnets(ids) }
         }
     }

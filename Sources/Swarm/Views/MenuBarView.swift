@@ -22,7 +22,7 @@ struct MenuBarView: View {
                 .prefix(6)
 
             if active.isEmpty {
-                Text(model.phase == .connected ? "Nothing transferring" : "Not connected")
+                Text(model.phase == .running ? "Nothing transferring" : "Engine not running")
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(Array(active)) { t in

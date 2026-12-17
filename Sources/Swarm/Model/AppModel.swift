@@ -1,50 +1,36 @@
 import AppKit
 import Foundation
 import SwiftUI
+import TorrentKit
 import UserNotifications
 
 @Observable @MainActor
 final class AppModel {
     static let shared = AppModel()
 
-    enum ConnectionMode: String, CaseIterable, Identifiable {
-        case local, remote
-        var id: String { rawValue }
-        var title: String { self == .local ? "Built-in engine" : "Remote qBittorrent server" }
-    }
-
     enum Phase: Equatable {
-        case connecting(String)
-        case connected
-        case engineMissing
+        case starting
+        case running
         case failed(String)
     }
 
-    // Connection
-    var phase: Phase = .connecting("Starting…")
-    let engine = EngineManager()
-    private(set) var client: QBClient?
-    private(set) var serverVersion = ""
+    nonisolated static var stateDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appending(path: "Swarm", directoryHint: .isDirectory)
+    }
 
-    var mode: ConnectionMode {
-        get { access(keyPath: \.mode); return ConnectionMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .local }
-        set { withMutation(keyPath: \.mode) { UserDefaults.standard.set(newValue.rawValue, forKey: "mode") } }
-    }
-    var remoteURL: String {
-        get { access(keyPath: \.remoteURL); return UserDefaults.standard.string(forKey: "remoteURL") ?? "http://localhost:8080" }
-        set { withMutation(keyPath: \.remoteURL) { UserDefaults.standard.set(newValue, forKey: "remoteURL") } }
-    }
-    var remoteUser: String {
-        get { access(keyPath: \.remoteUser); return UserDefaults.standard.string(forKey: "remoteUser") ?? "admin" }
-        set { withMutation(keyPath: \.remoteUser) { UserDefaults.standard.set(newValue, forKey: "remoteUser") } }
-    }
+    // Engine
+    var phase: Phase = .starting
+    private(set) var session: TKSession?
+    private(set) var prefs = EnginePreferences.load()
+    private var library = LibraryStore.load()
 
     // Data
     private(set) var torrents: [String: Torrent] = [:]
     private(set) var server = ServerState()
-    private(set) var categories: [String] = []
-    private(set) var tags: [String] = []
-    private(set) var defaultSavePath = ""
+    var categories: [String] { library.categories }
+    var tags: [String] { library.tags }
+    var defaultSavePath: String { prefs.savePath }
 
     // UI state
     var sidebar: SidebarItem? = .status(.all)
@@ -57,160 +43,103 @@ final class AppModel {
     var pendingRemoval: Set<String>? = nil
     var lastError: String?
 
-    @ObservationIgnored private var raw: [String: [String: Any]] = [:]
-    @ObservationIgnored private var rawServer: [String: Any] = [:]
-    @ObservationIgnored private var rid = 0
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var queuedOpens: [URL] = []
-    @ObservationIgnored private var hasFullSnapshot = false
+    @ObservationIgnored private var hasSnapshot = false
 
-    // MARK: - Connection
+    // MARK: - Engine lifecycle
 
-    func connect() async {
-        disconnect()
-        let config: QBClient.Config
-        switch mode {
-        case .local:
-            phase = .connecting("Starting the torrent engine…")
-            guard let c = await engine.start() else {
-                switch engine.status {
-                case .notInstalled: phase = .engineMissing
-                case .failed(let msg): phase = .failed(msg)
-                default: phase = .failed("The torrent engine could not be started.")
-                }
-                return
-            }
-            config = c
-        case .remote:
-            guard let url = URL(string: remoteURL.hasSuffix("/") ? remoteURL : remoteURL + "/"), url.scheme != nil else {
-                phase = .failed("“\(remoteURL)” is not a valid server address.")
-                return
-            }
-            phase = .connecting("Connecting to \(url.host ?? remoteURL)…")
-            config = .init(baseURL: url, username: remoteUser, password: Keychain.get(account: remoteUser) ?? "")
-        }
-
-        let client = QBClient(config: config)
+    func start() {
+        guard session == nil else { return }
         do {
-            try await client.login()
-            serverVersion = try await client.appVersion()
-            self.client = client
-            if mode == .local { await configureLocalEngineOnce(client) }
-            defaultSavePath = (try? await client.defaultSavePath()) ?? ""
-            phase = .connected
+            try FileManager.default.createDirectory(at: Self.stateDirectory, withIntermediateDirectories: true)
+            let s = try TKSession(stateDirectory: Self.stateDirectory.appending(path: "Engine").path, settings: prefs.sessionSettings)
+            s.errorHandler = { message in
+                Task { @MainActor in AppModel.shared.lastError = message }
+            }
+            session = s
+            phase = .running
             requestNotificationPermission()
             startPolling()
             let queued = queuedOpens
             queuedOpens.removeAll()
-            for url in queued { open(url) }
+            queued.forEach(open)
         } catch {
             phase = .failed(error.localizedDescription)
         }
     }
 
-    func disconnect() {
-        pollTask?.cancel()
-        pollTask = nil
-        client = nil
-        raw.removeAll()
-        rawServer.removeAll()
-        torrents.removeAll()
-        rid = 0
-        hasFullSnapshot = false
-    }
-
+    /// Saves resume data and stops the engine. Called on quit.
     func shutdown() {
-        disconnect()
-        engine.stop(wait: true)
+        pollTask?.cancel()
+        library.save()
+        session?.shutdown()
+        session = nil
     }
 
-    private func configureLocalEngineOnce(_ client: QBClient) async {
-        let key = "didConfigureEngine"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].path
-        try? await client.setPreferences([
-            "save_path": downloads,
-            "upnp": true,
-            "web_ui_upnp": false,
-        ])
-        UserDefaults.standard.set(true, forKey: key)
+    func updatePreferences(_ change: (inout EnginePreferences) -> Void) {
+        var p = prefs
+        change(&p)
+        guard p != prefs else { return }
+        prefs = p
+        p.save()
+        session?.apply(p.sessionSettings)
+        server.altSpeedEnabled = p.altSpeedEnabled
     }
 
-    func reloadDefaultSavePath() {
-        guard let client else { return }
-        Task { defaultSavePath = (try? await client.defaultSavePath()) ?? defaultSavePath }
-    }
-
-    // MARK: - Polling (incremental /sync/maindata)
+    // MARK: - Polling
 
     private func startPolling() {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+
+    /// Runs a blocking engine call off the main thread.
+    nonisolated func engine<T>(_ work: @escaping @Sendable (TKSession) -> T) async -> T? {
+        guard let s = await session else { return nil }
+        return await Task.detached(priority: .userInitiated) { work(s) }.value
     }
 
     func refresh() async {
-        guard let client else { return }
-        do {
-            let data = try await client.mainData(rid: rid)
-            guard !Task.isCancelled, client === self.client else { return }
-            apply(data)
-        } catch is CancellationError {
-        } catch {
-            if (error as? URLError)?.code == .cancelled { return }
-            if mode == .local, case .failed(let msg) = engine.status {
-                phase = .failed(msg)
-                pollTask?.cancel()
-            } else {
-                lastError = error.localizedDescription
-            }
-        }
-    }
-
-    private func apply(_ d: [String: Any]) {
-        rid = jInt(d["rid"])
-        let full = jBool(d["full_update"])
-        if full {
-            raw.removeAll()
-            rawServer.removeAll()
-            categories.removeAll()
-            tags.removeAll()
-        }
-
+        guard let (list, stats) = await engine({ ($0.torrents(), $0.stats()) }) else { return }
+        var next: [String: Torrent] = [:]
         var finished: [Torrent] = []
-        var changed: [String: Torrent] = full ? [:] : torrents
-        if let ts = d["torrents"] as? [String: [String: Any]] {
-            for (hash, delta) in ts {
-                raw[hash, default: [:]].merge(delta) { _, new in new }
-                let t = Torrent(hash: hash, raw: raw[hash]!)
-                if hasFullSnapshot, let old = torrents[hash], old.progress < 1, t.progress >= 1 { finished.append(t) }
-                changed[hash] = t
-            }
+        for st in list {
+            let t = Torrent(st, meta: library.meta[st.infoHash])
+            if hasSnapshot, let old = torrents[t.id], old.progress < 1, t.progress >= 1 { finished.append(t) }
+            next[t.id] = t
         }
-        if let removed = d["torrents_removed"] as? [String] {
-            for h in removed { raw[h] = nil; changed[h] = nil }
-            selection.subtract(removed)
-        }
-        if full || d["torrents"] != nil || d["torrents_removed"] != nil { torrents = changed }
+        torrents = next
+        selection.formIntersection(next.keys)
+        hasSnapshot = true
 
-        if let cats = d["categories"] as? [String: Any] {
-            categories = Array(Set(categories).union(cats.keys)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        }
-        if let removed = d["categories_removed"] as? [String] { categories.removeAll { removed.contains($0) } }
-        if let t = d["tags"] as? [String] { tags = Array(Set(tags).union(t)).sorted() }
-        if let removed = d["tags_removed"] as? [String] { tags.removeAll { removed.contains($0) } }
+        var s = ServerState()
+        s.dlSpeed = next.values.reduce(0) { $0 + $1.dlspeed }
+        s.upSpeed = next.values.reduce(0) { $0 + $1.upspeed }
+        s.dlSession = stats.sessionDownloaded
+        s.upSession = stats.sessionUploaded
+        s.dlLimit = Int64(prefs.effectiveDownloadLimit) * 1024
+        s.upLimit = Int64(prefs.effectiveUploadLimit) * 1024
+        s.dhtNodes = Int(stats.dhtNodes)
+        s.connectionStatus = stats.hasIncomingConnections ? "connected" : (stats.dhtNodes > 0 || s.dlSpeed > 0 ? "firewalled" : "disconnected")
+        s.altSpeedEnabled = prefs.altSpeedEnabled
+        let values = try? URL(fileURLWithPath: prefs.savePath).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        s.freeSpace = values?.volumeAvailableCapacityForImportantUsage ?? -1
+        server = s
 
-        if let s = d["server_state"] as? [String: Any] {
-            rawServer.merge(s) { _, new in new }
-            server = ServerState(raw: rawServer)
-        }
-        hasFullSnapshot = true
-
+        enforceRatioLimit()
         for t in finished { notifyFinished(t) }
         updateDockBadge()
+    }
+
+    private func enforceRatioLimit() {
+        guard prefs.stopAtRatio else { return }
+        let done = torrents.values.filter { $0.isComplete && !$0.isStopped && $0.ratio >= prefs.maxRatio }.map(\.id)
+        if !done.isEmpty { stop(Set(done)) }
     }
 
     // MARK: - Derived
@@ -236,67 +165,86 @@ final class AppModel {
         }
     }
 
-    var selectedTorrents: [Torrent] { selection.compactMap { torrents[$0] } }
-
     // MARK: - Actions
 
-    func perform(_ label: String, _ op: @escaping (QBClient) async throws -> Void) {
-        guard let client else { return }
+    private func act(_ work: @escaping @Sendable (TKSession) -> Void) {
         Task {
-            do {
-                try await op(client)
-                await refresh()
-            } catch {
-                lastError = "\(label): \(error.localizedDescription)"
-            }
+            await engine(work)
+            await refresh()
         }
     }
 
-    func start(_ ids: Set<String>) { perform("Start") { try await $0.start(Array(ids)) } }
-    func stop(_ ids: Set<String>) { perform("Stop") { try await $0.stop(Array(ids)) } }
-    func startAll() { perform("Start all") { try await $0.start([]) } }
-    func stopAll() { perform("Stop all") { try await $0.stop([]) } }
+    func start(_ ids: Set<String>) { let h = Array(ids); act { $0.startTorrents(h) } }
+    func stop(_ ids: Set<String>) { let h = Array(ids); act { $0.stopTorrents(h) } }
+    func startAll() { start(Set(torrents.keys)) }
+    func stopAll() { stop(Set(torrents.keys)) }
+    func forceStart(_ ids: Set<String>) { let h = Array(ids); act { $0.forceStartTorrents(h) } }
+    func recheck(_ ids: Set<String>) { let h = Array(ids); act { $0.recheckTorrents(h) } }
+    func reannounce(_ ids: Set<String>) { let h = Array(ids); act { $0.reannounceTorrents(h) } }
+    func queue(_ ids: Set<String>, _ action: TKQueueAction) { let h = Array(ids); act { $0.queueTorrents(h, action: action) } }
+
+    func toggleSequential(_ ids: Set<String>) {
+        let enable = !ids.allSatisfy { torrents[$0]?.sequential == true }
+        let h = Array(ids)
+        act { $0.setSequential(enable, forTorrents: h) }
+    }
+
     func remove(_ ids: Set<String>, deleteFiles: Bool) {
         selection.subtract(ids)
-        perform("Remove") { try await $0.delete(Array(ids), deleteFiles: deleteFiles) }
+        for id in ids { library.meta[id] = nil }
+        library.save()
+        let h = Array(ids)
+        act { $0.removeTorrents(h, deleteFiles: deleteFiles) }
     }
-    func recheck(_ ids: Set<String>) { perform("Recheck") { try await $0.recheck(Array(ids)) } }
-    func reannounce(_ ids: Set<String>) { perform("Reannounce") { try await $0.reannounce(Array(ids)) } }
-    func forceStart(_ ids: Set<String>) { perform("Force start") { try await $0.setForceStart(Array(ids), true) } }
-    func toggleSequential(_ ids: Set<String>) { perform("Sequential") { try await $0.toggleSequential(Array(ids)) } }
-    func setCategory(_ ids: Set<String>, _ cat: String) { perform("Category") { try await $0.setCategory(Array(ids), cat) } }
-    func queue(_ ids: Set<String>, _ action: String) { perform("Queue") { try await $0.queue(Array(ids), action) } }
-    func toggleAltSpeed() { perform("Speed limits") { try await $0.toggleAltSpeed() } }
+
+    func setFilePriority(_ hash: String, files: [Int], priority: Int) async {
+        let idx = files.map { NSNumber(value: $0) }
+        await engine { $0.setPriority(Int32(priority), forFiles: idx, inTorrent: hash) }
+    }
+
+    func toggleAltSpeed() { updatePreferences { $0.altSpeedEnabled.toggle() } }
+
+    func setCategory(_ ids: Set<String>, _ cat: String) {
+        for id in ids { library.meta[id, default: TorrentMeta()].category = cat }
+        library.save()
+        rebuildMeta()
+    }
 
     func createCategory(_ name: String) {
         let n = name.trimmingCharacters(in: .whitespaces)
-        guard !n.isEmpty else { return }
-        perform("Create category") { try await $0.createCategory(n) }
+        guard !n.isEmpty, !library.categories.contains(n) else { return }
+        library.categories.append(n)
+        library.categories.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        library.save()
+    }
+
+    private func rebuildMeta() {
+        for (id, t) in torrents {
+            var u = t
+            u.category = library.meta[id]?.category ?? ""
+            u.tags = library.meta[id]?.tags ?? []
+            torrents[id] = u
+        }
     }
 
     func copyMagnets(_ ids: Set<String>) {
-        let links = ids.compactMap { torrents[$0]?.magnetURI }.filter { !$0.isEmpty }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
+        let hashes = Array(ids)
+        Task {
+            let links = await engine { s in hashes.compactMap { s.info(forTorrent: $0)?.magnetURI } } ?? []
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
+        }
     }
 
-    var canRevealFiles: Bool {
-        if mode == .local { return true }
-        guard let host = URL(string: remoteURL)?.host else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1"
-    }
+    var canRevealFiles: Bool { true }
 
     func reveal(_ ids: Set<String>) {
-        guard canRevealFiles else { return }
-        let urls = ids.compactMap { torrents[$0] }.map { t -> URL in
-            let path = t.contentPath.isEmpty ? (t.savePath as NSString).appendingPathComponent(t.name) : t.contentPath
-            return URL(fileURLWithPath: path)
-        }
-        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
-        if existing.isEmpty, let first = ids.first.flatMap({ torrents[$0] }) {
-            NSWorkspace.shared.open(URL(fileURLWithPath: first.savePath))
-        } else {
+        let ts = ids.compactMap { torrents[$0] }
+        let existing = ts.map { URL(fileURLWithPath: $0.contentPath) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !existing.isEmpty {
             NSWorkspace.shared.activateFileViewerSelecting(existing)
+        } else if let first = ts.first {
+            NSWorkspace.shared.open(URL(fileURLWithPath: first.savePath))
         }
     }
 
@@ -304,26 +252,73 @@ final class AppModel {
 
     /// Entry point for Finder opens, drag & drop and magnet: links.
     func open(_ url: URL) {
-        guard client != nil, phase == .connected else {
+        guard session != nil else {
             queuedOpens.append(url)
             return
         }
+        let opts = AddRequest(savePath: prefs.savePath)
         if url.isFileURL {
             guard let data = try? Data(contentsOf: url) else { return }
-            add(urls: [], files: [(url.lastPathComponent, data)], options: .init(savePath: defaultSavePath))
+            add(links: [], files: [data], request: opts)
         } else {
-            add(urls: [url.absoluteString], files: [], options: .init(savePath: defaultSavePath))
+            add(links: [url.absoluteString], files: [], request: opts)
         }
         NSApp.activate()
     }
 
-    func add(urls: [String], files: [(name: String, data: Data)], options: QBClient.AddOptions) {
-        perform("Add torrent") { try await $0.add(urls: urls, files: files, options: options) }
+    struct AddRequest: Sendable {
+        var savePath: String
+        var category = ""
+        var stopped = false
+        var sequential = false
+    }
+
+    func add(links rawLinks: [String], files rawFiles: [Data], request: AddRequest) {
+        Task {
+            // http(s) links point at .torrent files: fetch them first.
+            var links: [String] = [], files = rawFiles, fetchErrors: [String] = []
+            for link in rawLinks {
+                guard let url = URL(string: link), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+                    links.append(link)
+                    continue
+                }
+                do {
+                    let (data, resp) = try await URLSession.shared.data(from: url)
+                    if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        throw URLError(.badServerResponse)
+                    }
+                    files.append(data)
+                } catch {
+                    fetchErrors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+            let result: (added: [String], errors: [String]) = await engine { s in
+                let o = TKAddOptions()
+                o.savePath = request.savePath
+                o.stopped = request.stopped
+                o.sequential = request.sequential
+                var added: [String] = [], errors: [String] = []
+                for link in links {
+                    do { added.append(try s.addMagnet(link, options: o)) } catch { errors.append(error.localizedDescription) }
+                }
+                for data in files {
+                    do { added.append(try s.addTorrentData(data, options: o)) } catch { errors.append(error.localizedDescription) }
+                }
+                return (added, errors)
+            } ?? ([], [])
+            if !request.category.isEmpty {
+                for h in result.added { library.meta[h, default: TorrentMeta()].category = request.category }
+                library.save()
+            }
+            let errors = fetchErrors + result.errors
+            if !errors.isEmpty { lastError = errors.joined(separator: "\n") }
+            await refresh()
+        }
     }
 
     // MARK: - System integration
 
-    private var canUseNotifications: Bool { Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app" }
+    private var canUseNotifications: Bool { Bundle.main.bundleURL.pathExtension == "app" }
 
     private func requestNotificationPermission() {
         guard canUseNotifications, UserDefaults.standard.object(forKey: "notifyOnComplete") as? Bool ?? true else { return }
@@ -340,7 +335,7 @@ final class AppModel {
     }
 
     private func updateDockBadge() {
-        let n = torrents.values.filter { $0.isDownloading && $0.state != "queuedDL" }.count
+        let n = torrents.values.filter { $0.isDownloading && !$0.state.hasPrefix("queued") }.count
         let label = n > 0 ? String(n) : nil
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }

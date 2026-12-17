@@ -1,10 +1,11 @@
 import Foundation
 import SwiftUI
+import TorrentKit
 
 struct Torrent: Identifiable, Hashable {
     let id: String
     var name: String
-    var size: Int64
+    var size: Int64            // wanted bytes
     var totalSize: Int64
     var progress: Double
     var dlspeed: Int64
@@ -22,46 +23,62 @@ struct Torrent: Identifiable, Hashable {
     var completionOn: Int64
     var savePath: String
     var contentPath: String
-    var downloaded: Int64
-    var uploaded: Int64
+    var downloaded: Int64      // all-time
+    var uploaded: Int64        // all-time
+    var sessionDownloaded: Int64
+    var sessionUploaded: Int64
     var amountLeft: Int64
+    var wasted: Int64
     var tracker: String
-    var magnetURI: String
-    var priority: Int
     var availability: Double
     var sequential: Bool
     var forceStart: Bool
+    var connections: Int
+    var connectionsLimit: Int
+    var piecesHave: Int
+    var queuePosition: Int
+    var activeSeconds: Int64
+    var seedingSeconds: Int64
+    var errorMessage: String
 
-    init(hash: String, raw r: [String: Any]) {
-        id = hash
-        name = jString(r["name"])
-        size = jInt64(r["size"])
-        totalSize = jInt64(r["total_size"])
-        progress = jDouble(r["progress"])
-        dlspeed = jInt64(r["dlspeed"])
-        upspeed = jInt64(r["upspeed"])
-        numSeeds = jInt(r["num_seeds"])
-        numComplete = jInt(r["num_complete"])
-        numLeechs = jInt(r["num_leechs"])
-        numIncomplete = jInt(r["num_incomplete"])
-        ratio = jDouble(r["ratio"])
-        eta = jInt64(r["eta"])
-        state = jString(r["state"])
-        category = jString(r["category"])
-        tags = jString(r["tags"]).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        addedOn = jInt64(r["added_on"])
-        completionOn = jInt64(r["completion_on"])
-        savePath = jString(r["save_path"])
-        contentPath = jString(r["content_path"])
-        downloaded = jInt64(r["downloaded"])
-        uploaded = jInt64(r["uploaded"])
-        amountLeft = jInt64(r["amount_left"])
-        tracker = jString(r["tracker"])
-        magnetURI = jString(r["magnet_uri"])
-        priority = jInt(r["priority"])
-        availability = jDouble(r["availability"])
-        sequential = jBool(r["seq_dl"])
-        forceStart = jBool(r["force_start"])
+    init(_ s: TKTorrentStatus, meta: TorrentMeta?) {
+        id = s.infoHash
+        name = s.name
+        size = s.wantedSize
+        totalSize = s.totalSize
+        progress = s.progress
+        dlspeed = s.downloadRate
+        upspeed = s.uploadRate
+        numSeeds = Int(s.numSeeds)
+        numComplete = Int(s.numComplete)
+        numLeechs = Int(s.numPeers)
+        numIncomplete = Int(s.numIncomplete)
+        ratio = s.ratio
+        eta = s.eta
+        state = s.state
+        category = meta?.category ?? ""
+        tags = meta?.tags ?? []
+        addedOn = s.addedTime
+        completionOn = s.completedTime
+        savePath = s.savePath
+        contentPath = s.contentPath
+        downloaded = s.allTimeDownload
+        uploaded = s.allTimeUpload
+        sessionDownloaded = s.sessionDownload
+        sessionUploaded = s.sessionUpload
+        amountLeft = max(0, s.wantedSize - s.wantedDone)
+        wasted = s.wasted
+        tracker = s.currentTracker
+        availability = s.availability
+        sequential = s.sequential
+        forceStart = s.forced
+        connections = Int(s.numConnections)
+        connectionsLimit = Int(s.connectionsLimit)
+        piecesHave = Int(s.piecesHave)
+        queuePosition = Int(s.queuePosition)
+        activeSeconds = s.activeSeconds
+        seedingSeconds = s.seedingSeconds
+        errorMessage = s.errorMessage
     }
 
     // MARK: State classification (mirrors qBittorrent's TorrentFilter semantics)
@@ -177,20 +194,12 @@ struct ServerState {
     var connectionStatus = "disconnected"
     var dhtNodes = 0
     var altSpeedEnabled = false
+}
 
-    init() {}
-    init(raw r: [String: Any]) {
-        dlSpeed = jInt64(r["dl_info_speed"])
-        upSpeed = jInt64(r["up_info_speed"])
-        dlSession = jInt64(r["dl_info_data"])
-        upSession = jInt64(r["up_info_data"])
-        dlLimit = jInt64(r["dl_rate_limit"])
-        upLimit = jInt64(r["up_rate_limit"])
-        freeSpace = r["free_space_on_disk"] == nil ? -1 : jInt64(r["free_space_on_disk"])
-        connectionStatus = jString(r["connection_status"])
-        dhtNodes = jInt(r["dht_nodes"])
-        altSpeedEnabled = jBool(r["use_alt_speed_limits"])
-    }
+/// Swarm-side metadata libtorrent doesn't track.
+struct TorrentMeta: Codable, Hashable {
+    var category = ""
+    var tags: [String] = []
 }
 
 struct TorrentFile: Identifiable, Hashable {
@@ -201,13 +210,13 @@ struct TorrentFile: Identifiable, Hashable {
     var priority: Int
     var availability: Double
 
-    init(raw r: [String: Any], fallbackIndex: Int) {
-        id = r["index"] == nil ? fallbackIndex : jInt(r["index"])
-        name = jString(r["name"])
-        size = jInt64(r["size"])
-        progress = jDouble(r["progress"])
-        priority = jInt(r["priority"])
-        availability = jDouble(r["availability"])
+    init(_ f: TKFile) {
+        id = Int(f.index)
+        name = f.path
+        size = f.size
+        progress = f.progress
+        priority = Int(f.priority)
+        availability = 0
     }
 
     static let priorities: [(Int, String)] = [(0, "Don't Download"), (1, "Normal"), (6, "High"), (7, "Maximum")]
@@ -225,15 +234,15 @@ struct Tracker: Identifiable, Hashable {
     var downloaded: Int
     var message: String
 
-    init(raw r: [String: Any]) {
-        url = jString(r["url"])
-        status = jInt(r["status"])
-        tier = jString(r["tier"])
-        seeds = jInt(r["num_seeds"])
-        peers = jInt(r["num_peers"])
-        leeches = jInt(r["num_leeches"])
-        downloaded = jInt(r["num_downloaded"])
-        message = jString(r["msg"])
+    init(_ t: TKTracker) {
+        url = t.url
+        status = Int(t.status)
+        tier = String(t.tier)
+        seeds = Int(t.seeds)
+        peers = Int(t.leeches)
+        leeches = Int(t.leeches)
+        downloaded = Int(t.downloaded)
+        message = t.message
     }
 
     var statusText: String {
@@ -270,19 +279,19 @@ struct Peer: Identifiable, Hashable {
     var connection: String
     var flags: String
 
-    init(key: String, raw r: [String: Any]) {
-        id = key
-        ip = jString(r["ip"])
-        port = jInt(r["port"])
-        client = jString(r["client"])
-        country = jString(r["country_code"])
-        progress = jDouble(r["progress"])
-        dlSpeed = jInt64(r["dl_speed"])
-        upSpeed = jInt64(r["up_speed"])
-        downloaded = jInt64(r["downloaded"])
-        uploaded = jInt64(r["uploaded"])
-        connection = jString(r["connection"])
-        flags = jString(r["flags"])
+    init(_ p: TKPeer) {
+        id = "\(p.address):\(p.port)"
+        ip = p.address
+        port = Int(p.port)
+        client = p.client
+        country = ""
+        progress = p.progress
+        dlSpeed = p.downloadRate
+        upSpeed = p.uploadRate
+        downloaded = p.downloaded
+        uploaded = p.uploaded
+        connection = p.connection
+        flags = p.flags
     }
 
     var flagEmoji: String {

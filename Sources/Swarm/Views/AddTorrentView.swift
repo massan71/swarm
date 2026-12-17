@@ -11,7 +11,6 @@ struct AddTorrentView: View {
     @State private var category = ""
     @State private var startNow = true
     @State private var sequential = false
-    @State private var firstLast = false
     @State private var importing = false
     @State private var choosingFolder = false
 
@@ -52,9 +51,7 @@ struct AddTorrentView: View {
                     HStack {
                         TextField("", text: $savePath, prompt: Text(model.defaultSavePath))
                             .textFieldStyle(.roundedBorder)
-                        if model.mode == .local {
-                            Button("Choose…") { choosingFolder = true }
-                        }
+                        Button("Choose…") { choosingFolder = true }
                     }
                 }
                 Picker("Category", selection: $category) {
@@ -63,7 +60,6 @@ struct AddTorrentView: View {
                 }
                 Toggle("Start downloading immediately", isOn: $startNow)
                 Toggle("Download in sequential order", isOn: $sequential)
-                Toggle("Download first and last pieces first", isOn: $firstLast)
             }
 
             HStack {
@@ -92,19 +88,16 @@ struct AddTorrentView: View {
     }
 
     private func submit() {
-        let payload: [(name: String, data: Data)] = files.compactMap { url in
+        let payload: [Data] = files.compactMap { url in
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return (url.lastPathComponent, data)
+            return try? Data(contentsOf: url)
         }
-        var opts = QBClient.AddOptions()
-        opts.savePath = savePath.isEmpty ? model.defaultSavePath : savePath
-        opts.category = category
-        opts.startStopped = !startNow
-        opts.sequential = sequential
-        opts.firstLastPiecePriority = firstLast
-        model.add(urls: parsedLinks, files: payload, options: opts)
+        var request = AppModel.AddRequest(savePath: savePath.isEmpty ? model.defaultSavePath : savePath)
+        request.category = category
+        request.stopped = !startNow
+        request.sequential = sequential
+        model.add(links: parsedLinks, files: payload, request: request)
         dismiss()
     }
 }

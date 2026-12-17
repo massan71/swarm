@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated { AppModel.shared.start() }
         // Quit cleanly (and stop the engine) on SIGTERM/SIGINT too.
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
@@ -102,7 +103,7 @@ struct SwarmCommands: Commands {
             Divider()
             Button("Show in Finder") { model.reveal(model.selection) }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.selection.isEmpty || !model.canRevealFiles)
+                .disabled(model.selection.isEmpty)
             Button("Copy Magnet Link") { model.copyMagnets(model.selection) }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .disabled(model.selection.isEmpty)

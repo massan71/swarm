@@ -1,25 +1,5 @@
 import Foundation
 
-/// Loose JSON accessors: qBittorrent's API returns numbers, strings and occasionally
-/// empty strings for the same field depending on version, so decode defensively.
-func jInt64(_ a: Any?) -> Int64 {
-    if let n = a as? NSNumber { return n.int64Value }
-    if let s = a as? String { return Int64(s) ?? 0 }
-    return 0
-}
-func jInt(_ a: Any?) -> Int { Int(jInt64(a)) }
-func jDouble(_ a: Any?) -> Double {
-    if let n = a as? NSNumber { return n.doubleValue }
-    if let s = a as? String { return Double(s) ?? 0 }
-    return 0
-}
-func jBool(_ a: Any?) -> Bool { (a as? NSNumber)?.boolValue ?? ((a as? String) == "true") }
-func jString(_ a: Any?) -> String {
-    if let s = a as? String { return s }
-    if let n = a as? NSNumber { return n.stringValue }
-    return ""
-}
-
 enum Fmt {
     private static let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()

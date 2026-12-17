@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds Swarm.app (release) into ./build.
+# Builds a self-contained Swarm.app (release) into ./build.
+# libtorrent and its non-system dylibs (OpenSSL) are copied into
+# Contents/Frameworks and re-pointed via @rpath, so the app runs without Homebrew.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -7,19 +9,40 @@ cd "$ROOT"
 swift build -c release
 BIN="$(swift build -c release --show-bin-path)/Swarm"
 APP="$ROOT/build/Swarm.app"
+FW="$APP/Contents/Frameworks"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$FW"
 cp "$BIN" "$APP/Contents/MacOS/Swarm"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 [ -f "$ROOT/Resources/AppIcon.icns" ] && cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/"
 
-# Optional: ship the engine inside the app (Contents/Resources/engine/qbittorrent-nox).
-if [ "${EMBED_ENGINE:-0}" = "1" ]; then
-  ENGINE="$HOME/Library/Application Support/Swarm/bin/qbittorrent-nox"
-  mkdir -p "$APP/Contents/Resources/engine"
-  cp "$ENGINE" "$APP/Contents/Resources/engine/"
-fi
+# Non-system dylibs a Mach-O file links against.
+deps() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib|/System|@)' || true; }
 
-codesign --force --deep --sign - "$APP"
+# Copy every dependency (recursively) into Frameworks and rewrite load commands.
+bundle_deps() {
+  local target="$1" dep name
+  for dep in $(deps "$target"); do
+    name="$(basename "$dep")"
+    if [ ! -f "$FW/$name" ]; then
+      cp -L "$dep" "$FW/$name"
+      chmod u+w "$FW/$name"
+      install_name_tool -id "@rpath/$name" "$FW/$name"
+      bundle_deps "$FW/$name"
+    fi
+    install_name_tool -change "$dep" "@rpath/$name" "$target"
+  done
+}
+
+bundle_deps "$APP/Contents/MacOS/Swarm"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Swarm" 2>/dev/null || true
+for lib in "$FW"/*.dylib; do
+  install_name_tool -add_rpath "@loader_path" "$lib" 2>/dev/null || true
+done
+
+codesign --force --sign - "$FW"/*.dylib
+codesign --force --sign - "$APP"
+
+echo "Bundled: $(ls "$FW" | tr '\n' ' ')"
 echo "Built $APP"

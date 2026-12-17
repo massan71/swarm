@@ -1,4 +1,5 @@
 import SwiftUI
+import TorrentKit
 
 struct InspectorView: View {
     @Environment(AppModel.self) private var model
@@ -27,7 +28,7 @@ struct TorrentDetailView: View {
     let torrent: Torrent
 
     @State private var tab: DetailTab = .general
-    @State private var props: [String: Any] = [:]
+    @State private var info: TKTorrentInfo?
     @State private var files: [TorrentFile] = []
     @State private var trackers: [Tracker] = []
     @State private var peers: [Peer] = []
@@ -61,7 +62,7 @@ struct TorrentDetailView: View {
 
             Group {
                 switch tab {
-                case .general: GeneralTab(torrent: torrent, props: props)
+                case .general: GeneralTab(torrent: torrent, info: info)
                 case .files: FilesTab(hash: torrent.id, files: files) { await load() }
                 case .trackers: TrackersTab(trackers: trackers)
                 case .peers: PeersTab(peers: peers)
@@ -78,48 +79,56 @@ struct TorrentDetailView: View {
     }
 
     private func load() async {
-        guard let client = model.client else { return }
         let h = torrent.id
         switch tab {
-        case .general: if let p = try? await client.properties(h) { props = p }
-        case .files: if let f = try? await client.files(h) { files = f }
-        case .trackers: if let t = try? await client.trackers(h) { trackers = t }
-        case .peers: if let p = try? await client.peers(h) { peers = p.sorted { $0.dlSpeed + $0.upSpeed > $1.dlSpeed + $1.upSpeed } }
+        case .general:
+            if info == nil || info?.numPieces == 0 { info = await model.engine { $0.info(forTorrent: h) } ?? nil }
+        case .files:
+            files = await model.engine { $0.files(forTorrent: h).map(TorrentFile.init) } ?? []
+        case .trackers:
+            trackers = await model.engine { $0.trackers(forTorrent: h).map(Tracker.init) } ?? []
+        case .peers:
+            let p = await model.engine { $0.peers(forTorrent: h).map(Peer.init) } ?? []
+            peers = p.sorted { $0.dlSpeed + $0.upSpeed > $1.dlSpeed + $1.upSpeed }
         }
     }
 }
 
 private struct GeneralTab: View {
     let torrent: Torrent
-    let props: [String: Any]
+    let info: TKTorrentInfo?
 
     var body: some View {
         Form {
             Section("Transfer") {
-                row("Downloaded", "\(Fmt.bytes(jInt64(props["total_downloaded"]))) (session \(Fmt.bytes(torrent.downloaded)))")
-                row("Uploaded", Fmt.bytes(jInt64(props["total_uploaded"])))
+                row("Downloaded", "\(Fmt.bytes(torrent.downloaded)) (session \(Fmt.bytes(torrent.sessionDownloaded)))")
+                row("Uploaded", "\(Fmt.bytes(torrent.uploaded)) (session \(Fmt.bytes(torrent.sessionUploaded)))")
                 row("Ratio", Fmt.ratio(torrent.ratio))
-                row("Download Speed", "\(Fmt.speedAlways(torrent.dlspeed)) (avg \(Fmt.speedAlways(jInt64(props["dl_speed_avg"]))))")
-                row("Upload Speed", "\(Fmt.speedAlways(torrent.upspeed)) (avg \(Fmt.speedAlways(jInt64(props["up_speed_avg"]))))")
+                row("Download Speed", Fmt.speedAlways(torrent.dlspeed))
+                row("Upload Speed", Fmt.speedAlways(torrent.upspeed))
                 row("ETA", torrent.isComplete ? "—" : Fmt.eta(torrent.eta))
-                row("Connections", "\(jInt(props["nb_connections"])) (limit \(jInt(props["nb_connections_limit"])))")
+                row("Connections", "\(torrent.connections) (limit \(torrent.connectionsLimit))")
                 row("Seeds", "\(torrent.numSeeds) of \(torrent.numComplete)")
                 row("Peers", "\(torrent.numLeechs) of \(torrent.numIncomplete)")
                 row("Availability", torrent.availability < 0 ? "—" : String(format: "%.2f", torrent.availability))
-                row("Wasted", Fmt.bytes(jInt64(props["total_wasted"])))
-                row("Time Active", Fmt.duration(jInt64(props["time_elapsed"])))
-                row("Seeding Time", Fmt.duration(jInt64(props["seeding_time"])))
+                row("Wasted", Fmt.bytes(torrent.wasted))
+                row("Time Active", Fmt.duration(torrent.activeSeconds))
+                row("Seeding Time", Fmt.duration(torrent.seedingSeconds))
+                if !torrent.errorMessage.isEmpty { row("Error", torrent.errorMessage) }
             }
             Section("Information") {
                 row("Total Size", Fmt.bytes(torrent.totalSize))
-                row("Pieces", "\(jInt(props["pieces_have"])) / \(jInt(props["pieces_num"])) × \(Fmt.bytes(jInt64(props["piece_size"])))")
+                if let info, info.numPieces > 0 {
+                    row("Pieces", "\(torrent.piecesHave) / \(info.numPieces) × \(Fmt.bytes(info.pieceSize))")
+                    row("Created", Fmt.date(info.creationDate))
+                    row("Created By", info.creator)
+                    if !info.comment.isEmpty { row("Comment", info.comment) }
+                }
                 row("Save Path", torrent.savePath)
                 row("Added", Fmt.date(torrent.addedOn))
                 row("Completed", Fmt.date(torrent.completionOn))
-                row("Created", Fmt.date(jInt64(props["creation_date"])))
-                row("Created By", jString(props["created_by"]))
                 row("Hash", torrent.id)
-                if !jString(props["comment"]).isEmpty { row("Comment", jString(props["comment"])) }
+                if !torrent.tracker.isEmpty { row("Tracker", torrent.tracker) }
             }
         }
         .formStyle(.grouped)
@@ -168,9 +177,8 @@ private struct FilesTab: View {
     private func setPriority(_ priority: Int, _ ids: Set<Int>) {
         let target = ids.isEmpty ? selection : ids
         guard !target.isEmpty else { return }
-        model.perform("File priority") { try await $0.setFilePriority(hash, ids: Array(target), priority: priority) }
         Task {
-            try? await Task.sleep(for: .milliseconds(300))
+            await model.setFilePriority(hash, files: Array(target), priority: priority)
             await reload()
         }
     }

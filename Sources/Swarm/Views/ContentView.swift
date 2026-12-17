@@ -7,22 +7,20 @@ struct ContentView: View {
     var body: some View {
         Group {
             switch model.phase {
-            case .connected:
+            case .running:
                 MainView()
-            case .connecting(let message):
-                VStack(spacing: 12) {
-                    ProgressView()
-                    Text(message).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .engineMissing:
-                SetupView(problem: .engineMissing)
+            case .starting:
+                ProgressView("Starting the torrent engine…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let message):
-                SetupView(problem: .failed(message))
+                ContentUnavailableView {
+                    Label("The torrent engine couldn’t start", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(message)
+                } actions: {
+                    SettingsLink { Text("Open Settings…") }
+                }
             }
-        }
-        .task {
-            if model.client == nil, case .connecting = model.phase { await model.connect() }
         }
     }
 }
