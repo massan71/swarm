@@ -18,6 +18,9 @@ struct SearchSettings: View {
                                 Text(p.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
+                        if p.kind == .plugin {
+                            Image(systemName: "puzzlepiece.extension").foregroundStyle(.secondary).help("qBittorrent plugin")
+                        }
                         if !p.isBuiltIn {
                             Spacer()
                             Button(role: .destructive) { engine.removeProvider(p.id) } label: { Image(systemName: "trash") }
@@ -250,6 +253,10 @@ struct PrivacySettingsView: View {
             SecureField("Password", text: $password)
                 .onSubmit(savePassword)
                 .onChange(of: password) { savePassword() }
+            Toggle(isOn: privacy(model, \.proxyForSearch)) {
+                Text("Use this proxy for search too")
+                Text("Sources, qBittorrent plugins and Ollama Cloud go through the proxy when Tor is off, so search sites see the VPN's address, not yours.")
+            }
         }
     }
 

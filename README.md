@@ -42,9 +42,20 @@ the cask clears the quarantine flag so it opens normally. To install by hand, do
 - Sources: Internet Archive (web-seeded, so downloads start even with no peers), Academic Torrents
   and FOSS Torrents (whole catalogues cached locally for a day, searchable offline), plus any number
   of Torznab indexers (Jackett, Prowlarr). Indexer API keys are kept in the keychain
-- Filters (category, minimum peers, hide dead, hide already added), search history, magnet copy,
-  download with or without options
-- Unlike qBittorrent's search there is no Python runtime or plugin scripts
+- **Tabs**: each search has its own tab (⌘T); tabs, their results and filters are kept across launches
+- **Filters** like qBittorrent's: ranges for size, peers and leechers, plus category (the same nine
+  as qBittorrent, mapped to Torznab category codes), hide dead and hide already added
+- **qBittorrent search plugins**: import the plugins you use in qBittorrent, or install one from a
+  URL or `.py` file; updates come from where each was installed. Swarm ships no plugins. They need
+  Python 3.13+ (as in qBittorrent) and run one process per plugin through Swarm's own runner, which
+  applies the privacy settings first: through Tor or the VPN proxy, with direct connections and local
+  DNS lookups blocked, and nothing at all while the VPN is down. Plugins run with your permissions,
+  so install only ones you trust
+- **Ollama** (optional): a local Ollama or Ollama Cloud with an API key. It turns plain-language
+  requests into keywords and a category (with a one-click "search my exact words"), and re-ranks
+  the top 40 results, flagging likely fakes. Cloud requests follow the search route (Tor/VPN proxy);
+  the key is kept in the keychain
+- Search history, magnet copy, download with or without options
 
 ### Privacy
 
@@ -54,8 +65,10 @@ the cask clears the quarantine flag so it opens normally. To install by hand, do
 - **VPN presets** for peer traffic. NordVPN, PIA, IPVanish, TorGuard and Mullvad use the provider's
   SOCKS5 proxy (torrent traffic only). Proton VPN, ExpressVPN, Surfshark, CyberGhost, Windscribe
   and AirVPN bind to the VPN app's tunnel. Custom proxy (SOCKS5/HTTP) and custom interface are also available
+- **Search follows the VPN**: with a SOCKS5/HTTP proxy set and Tor off, search goes through the
+  proxy too (switchable), so search sites see the VPN's address
 - **Kill switch**: bound to a tunnel (or "Automatic", which follows whichever VPN tunnel is up),
-  the engine cannot open any socket while the VPN is down
+  the engine cannot open any socket while the VPN is down, and search is paused with it
 - **Anonymous mode**: no client name or version, no local IP sent to trackers
 - BitTorrent itself is deliberately not routed over Tor: it is slow, burdens the network and
   leaks addresses through DHT and peer exchange
@@ -122,5 +135,7 @@ Swarm is released under the [MIT License](LICENSE).
 
 The app bundle includes libtorrent-rasterbar (BSD-3-Clause), OpenSSL (Apache-2.0), Tor
 (BSD-3-Clause), libevent (BSD-3-Clause) and libscrypt (BSD-2-Clause); their licences are in
-`Swarm.app/Contents/Resources/ThirdPartyLicenses`. TorrentKit mirrors qBittorrent's behaviour
-(for example its torrent state model) but contains no qBittorrent code.
+`Swarm.app/Contents/Resources/ThirdPartyLicenses`. For plugin compatibility it also bundles
+qBittorrent's BSD-licensed search runtime files (`helpers.py`, `novaprinter.py`, `nova2.py`,
+`nova2dl.py`) and PySocks, unchanged, in `Resources/nova3`. TorrentKit mirrors qBittorrent's
+behaviour (for example its torrent state model) but contains no qBittorrent code.

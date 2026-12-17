@@ -14,7 +14,11 @@ final class AppModel {
         case failed(String)
     }
 
+    /// ~/Library/Application Support/Swarm, or $SWARM_DATA_DIR (used by headless tests to stay off real data).
     nonisolated static var stateDirectory: URL {
+        if let dir = ProcessInfo.processInfo.environment["SWARM_DATA_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appending(path: "Swarm", directoryHint: .isDirectory)
     }
@@ -37,6 +41,7 @@ final class AppModel {
     let tor = TorManager()
     private(set) var privacy = PrivacySettings.load()
     @ObservationIgnored private var appliedInterface: String?
+    @ObservationIgnored private var interfaceUp = true
 
     // UI state
     var sidebar: SidebarItem? = .status(.all)
@@ -61,7 +66,7 @@ final class AppModel {
             try FileManager.default.createDirectory(at: Self.stateDirectory, withIntermediateDirectories: true)
             let s = try TKSession(stateDirectory: Self.stateDirectory.appending(path: "Engine").path, settings: engineSettings())
             appliedInterface = privacy.resolvedInterface
-            SearchNetwork.setTorRequired(privacy.torForSearch)
+            applySearchRoute()
             if privacy.torForSearch { tor.start() }
             s.errorHandler = { message in
                 Task { @MainActor in AppModel.shared.lastError = message }
@@ -83,6 +88,7 @@ final class AppModel {
         pollTask?.cancel()
         tor.stop()
         library.save()
+        searchEngine.saveTabs()
         session?.shutdown()
         session = nil
     }
@@ -118,22 +124,45 @@ final class AppModel {
         let torChanged = p.torForSearch != privacy.torForSearch
         privacy = p
         p.save()
-        SearchNetwork.setTorRequired(p.torForSearch)
+        applySearchRoute()
         if torChanged { p.torForSearch ? tor.start() : tor.stop() }
         appliedInterface = p.resolvedInterface
         session?.apply(engineSettings())
     }
 
     /// Re-applies settings after a password change (stored in the keychain, not in `privacy`).
-    func reapplyPrivacy() { session?.apply(engineSettings()) }
+    func reapplyPrivacy() {
+        applySearchRoute()
+        session?.apply(engineSettings())
+    }
 
-    /// In automatic VPN mode, follow the tunnel as it comes and goes.
+    /// Search follows the peer settings: Tor if chosen, else the VPN proxy, and nothing at all while
+    /// the kill switch is holding transfers (so a dropped VPN can't expose searches either).
+    private func applySearchRoute() {
+        let pv = privacy
+        SearchNetwork.setTorRequired(pv.torForSearch)
+        if pv.proxyType != .none && pv.proxyForSearch && !pv.proxyHost.isEmpty {
+            SearchNetwork.setProxy(SearchProxy(kind: pv.proxyType == .http ? .http : .socks5, host: pv.proxyHost,
+                                               port: pv.proxyPort, username: pv.proxyUsername, password: pv.proxyPassword))
+        } else {
+            SearchNetwork.setProxy(nil)
+        }
+        let iface = pv.resolvedInterface
+        let down = !iface.isEmpty && !NetworkInterface.exists(iface)
+        SearchNetwork.setBlocked(down ? "The VPN is down, so search is paused along with transfers. Reconnect the VPN, or turn on Tor for search." : nil)
+    }
+
+    /// Follow the VPN as it comes and goes: rebind the engine (automatic mode) and pause or resume search.
     private func checkVPNInterface() {
-        guard privacy.bindInterface == NetworkInterface.automaticVPN else { return }
+        guard !privacy.bindInterface.isEmpty else { return }
         let now = privacy.resolvedInterface
-        if now != appliedInterface {
+        let up = NetworkInterface.exists(now)
+        if now != appliedInterface || up != interfaceUp {
+            let rebind = now != appliedInterface
             appliedInterface = now
-            session?.apply(engineSettings())
+            interfaceUp = up
+            applySearchRoute()
+            if rebind { session?.apply(engineSettings()) }
         }
     }
 
@@ -271,6 +300,7 @@ final class AppModel {
         selection.subtract(ids)
         for id in ids { library.meta[id] = nil }
         library.save()
+        searchEngine.saveTabs()
         let h = Array(ids)
         act { $0.removeTorrents(h, deleteFiles: deleteFiles) }
     }
@@ -285,6 +315,7 @@ final class AppModel {
     func setCategory(_ ids: Set<String>, _ cat: String) {
         for id in ids { library.meta[id, default: TorrentMeta()].category = cat }
         library.save()
+        searchEngine.saveTabs()
         rebuildMeta()
     }
 
@@ -294,6 +325,7 @@ final class AppModel {
         library.categories.append(n)
         library.categories.sort { $0.localizedStandardCompare($1) == .orderedAscending }
         library.save()
+        searchEngine.saveTabs()
     }
 
     private func rebuildMeta() {

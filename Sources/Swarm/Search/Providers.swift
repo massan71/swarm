@@ -3,12 +3,18 @@ import Security
 
 /// A configured search source. Persisted in UserDefaults; API keys live in the keychain.
 struct ProviderConfig: Codable, Identifiable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable { case internetArchive, academicTorrents, fossTorrents, torznab }
+    enum Kind: String, Codable, Sendable { case internetArchive, academicTorrents, fossTorrents, torznab, plugin }
     var id = UUID().uuidString
     var kind: Kind
     var name: String
     var url = ""
     var enabled = true
+    // qBittorrent plugins: module name in `url`; these are nil for other kinds.
+    var pluginVersion: String?
+    /// Where updates come from: an https URL, "qbittorrent" (the local qBittorrent install), or "file".
+    var pluginSource: String?
+    var pluginCategories: [String]?
+    var pluginSite: String?
 
     static let builtIn: [ProviderConfig] = [
         ProviderConfig(id: "internet-archive", kind: .internetArchive, name: "Internet Archive"),
@@ -16,7 +22,7 @@ struct ProviderConfig: Codable, Identifiable, Hashable, Sendable {
         ProviderConfig(id: "foss-torrents", kind: .fossTorrents, name: "FOSS Torrents"),
     ]
 
-    var isBuiltIn: Bool { kind != .torznab }
+    var isBuiltIn: Bool { kind != .torznab && kind != .plugin }
 
     var summary: String {
         switch kind {
@@ -24,6 +30,7 @@ struct ProviderConfig: Codable, Identifiable, Hashable, Sendable {
         case .academicTorrents: "Research datasets and course material. Catalogue cached locally."
         case .fossTorrents: "Free and open-source software and Linux distributions. Catalogue cached locally."
         case .torznab: url
+        case .plugin: "qBittorrent plugin \(pluginVersion ?? "") · \(pluginSite ?? url)"
         }
     }
 
@@ -38,6 +45,7 @@ struct ProviderConfig: Codable, Identifiable, Hashable, Sendable {
         case .academicTorrents: CatalogProvider(name: name, cacheName: "academictorrents", feed: URL(string: "https://academictorrents.com/database.xml")!, defaultCategory: .other)
         case .fossTorrents: CatalogProvider(name: name, cacheName: "fosstorrents", feed: URL(string: "https://fosstorrents.com/feed/torrents.xml")!, defaultCategory: .software)
         case .torznab: TorznabProvider(name: name, endpoint: url, apiKey: apiKey)
+        case .plugin: PluginProvider(name: name, module: url, categories: pluginCategories ?? [])
         }
     }
 }
@@ -68,8 +76,12 @@ struct InternetArchiveProvider: SearchProvider {
     let name: String
 
     private static let mediaTypes: [SearchCategory: String] = [
-        .video: "movies", .audio: "(audio OR etree)", .software: "software",
-        .books: "texts", .images: "image",
+        .movies: "movies AND NOT subject:(television OR anime)",
+        .tv: "movies AND subject:(television OR \"tv series\" OR \"tv show\")",
+        .anime: "movies AND subject:anime",
+        .music: "(audio OR etree)", .software: "software",
+        .games: "software AND subject:(game OR games OR \"video game\")",
+        .books: "texts", .pictures: "image",
     ]
 
     func search(_ query: String, category: SearchCategory) async throws -> [SearchResult] {
@@ -105,11 +117,11 @@ struct InternetArchiveProvider: SearchProvider {
             r.webSeeded = true
             r.sources = [name]
             switch d["mediatype"] as? String {
-            case "movies": r.category = .video
-            case "audio", "etree": r.category = .audio
-            case "software": r.category = .software
+            case "movies": r.category = category == .tv || category == .anime ? category : .movies
+            case "audio", "etree": r.category = .music
+            case "software": r.category = category == .games ? .games : .software
             case "texts": r.category = .books
-            case "image": r.category = .images
+            case "image": r.category = .pictures
             default: r.category = .other
             }
             return r
@@ -230,10 +242,10 @@ final class RSSCatalogParser: NSObject, XMLParserDelegate {
         r.published = c["pubDate"].flatMap(Self.rfc822.date(from:))
         r.sources = [source]
         switch c["category"]?.lowercased() ?? "" {
-        case let s where s.contains("video") || s.contains("course"): r.category = .video
-        case let s where s.contains("audio") || s.contains("music"): r.category = .audio
+        case let s where s.contains("video") || s.contains("course"): r.category = .movies
+        case let s where s.contains("audio") || s.contains("music"): r.category = .music
         case let s where s.contains("paper") || s.contains("book"): r.category = .books
-        case let s where s.contains("image"): r.category = .images
+        case let s where s.contains("image"): r.category = .pictures
         case let s where s.contains("software"): r.category = .software
         default: r.category = defaultCategory
         }
@@ -249,10 +261,6 @@ struct TorznabProvider: SearchProvider {
     let name: String
     let endpoint: String
     let apiKey: String
-
-    private static let categories: [SearchCategory: String] = [
-        .video: "2000,5000", .audio: "3000", .software: "4000", .books: "7000", .images: "8000", .other: "8000",
-    ]
 
     private func apiURL(_ items: [URLQueryItem]) throws -> URL {
         var base = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -273,7 +281,7 @@ struct TorznabProvider: SearchProvider {
 
     func search(_ query: String, category: SearchCategory) async throws -> [SearchResult] {
         var items = [URLQueryItem(name: "t", value: "search"), URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: "100")]
-        if let cat = Self.categories[category] { items.append(URLQueryItem(name: "cat", value: cat)) }
+        if let cat = category.torznabIDs { items.append(URLQueryItem(name: "cat", value: cat)) }
         let parser = TorznabParser(source: name)
         return try parser.parse(try await fetch(try apiURL(items)))
     }
@@ -358,15 +366,7 @@ final class TorznabParser: NSObject, XMLParserDelegate {
         r.published = c["pubDate"].flatMap(Self.rfc822.date(from:))
         r.pageURL = (c["comments"] ?? c["guid"]).flatMap { $0.hasPrefix("http") ? URL(string: $0) : nil }
         r.sources = [source]
-        if let cat = Int(attrs["category"] ?? "") {
-            switch cat / 1000 {
-            case 2, 5: r.category = .video
-            case 3: r.category = .audio
-            case 4, 1: r.category = .software
-            case 7: r.category = .books
-            default: r.category = .other
-            }
-        }
+        if let cat = Int(attrs["category"] ?? "") { r.category = SearchCategory(torznabID: cat) }
         return r
     }
 }

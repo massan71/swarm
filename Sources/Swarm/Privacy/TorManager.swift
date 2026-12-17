@@ -153,11 +153,31 @@ final class TorManager {
 
 /// HTTP for search and .torrent downloads. When Tor is required, every request goes through
 /// Tor's SOCKS5 port (hostnames resolved by Tor) and nothing falls back to a direct connection.
+/// The proxy search traffic should use when Tor is off: the VPN provider's proxy from Privacy settings.
+struct SearchProxy: Equatable, Sendable {
+    enum Kind: String, Sendable { case socks5, http }
+    var kind: Kind
+    var host: String
+    var port: Int
+    var username = ""
+    var password = ""
+}
+
+/// Every search request (sources, plugins, .torrent downloads, Ollama Cloud) goes out through here.
+/// Order: blocked (VPN down) → Tor → VPN proxy → direct. Local hosts always connect directly.
 enum SearchNetwork {
+    enum Route: Equatable, Sendable {
+        case direct
+        case tor(Int)
+        case proxy(SearchProxy)
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var torPort: Int?
     nonisolated(unsafe) private static var torRequired = false
-    nonisolated(unsafe) private static var cached: (port: Int?, session: URLSession)?
+    nonisolated(unsafe) private static var peerProxy: SearchProxy?
+    nonisolated(unsafe) private static var blockedReason: String?
+    nonisolated(unsafe) private static var cached: (route: Route, session: URLSession)?
 
     static func setTorPort(_ port: Int?) {
         lock.lock(); defer { lock.unlock() }
@@ -169,33 +189,88 @@ enum SearchNetwork {
         torRequired = on
     }
 
+    static func setProxy(_ proxy: SearchProxy?) {
+        lock.lock(); defer { lock.unlock() }
+        peerProxy = proxy
+    }
+
+    /// Set while the kill switch is holding peer traffic (VPN down): search is held too.
+    static func setBlocked(_ reason: String?) {
+        lock.lock(); defer { lock.unlock() }
+        blockedReason = reason
+    }
+
     static var usesTor: Bool {
         lock.lock(); defer { lock.unlock() }
         return torRequired
     }
 
+    static var currentRoute: Route? {
+        lock.lock(); defer { lock.unlock() }
+        return try? routeLocked()
+    }
+
+    private static func routeLocked() throws -> Route {
+        if torRequired {
+            guard let torPort else {
+                throw SearchError.server("Tor isn’t connected yet, so nothing was sent. Search will work once Tor finishes connecting.")
+            }
+            return .tor(torPort)
+        }
+        if let blockedReason { throw SearchError.server(blockedReason) }
+        if let peerProxy { return .proxy(peerProxy) }
+        return .direct
+    }
+
+    static func route() throws -> Route {
+        lock.lock(); defer { lock.unlock() }
+        return try routeLocked()
+    }
+
     static func session() throws -> URLSession {
         lock.lock(); defer { lock.unlock() }
-        let port: Int? = torRequired ? torPort : nil
-        if torRequired && port == nil {
-            throw SearchError.server("Tor isn’t connected yet, so nothing was sent. Search will work once Tor finishes connecting.")
-        }
-        if let c = cached, c.port == port { return c.session }
+        let route = try routeLocked()
+        if let c = cached, c.route == route { return c.session }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = port == nil ? 20 : 60
+        config.timeoutIntervalForRequest = route == .direct ? 20 : 60
         config.httpAdditionalHeaders = ["User-Agent": "Mozilla/5.0"]   // generic UA, no app fingerprint
-        if let port {
-            let proxy = ProxyConfiguration(socksv5Proxy: NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(integerLiteral: UInt16(port))))
-            config.proxyConfigurations = [proxy]
+        switch route {
+        case .direct: break
+        case .tor(let port):
+            config.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: endpoint("127.0.0.1", port))]
+        case .proxy(let p):
+            var pc = p.kind == .socks5 ? ProxyConfiguration(socksv5Proxy: endpoint(p.host, p.port))
+                                       : ProxyConfiguration(httpCONNECTProxy: endpoint(p.host, p.port))
+            if !p.username.isEmpty { pc.applyCredential(username: p.username, password: p.password) }
+            config.proxyConfigurations = [pc]
         }
         let s = URLSession(configuration: config)
-        cached = (port, s)
+        cached = (route, s)
         return s
     }
 
-    /// Local and private-network hosts (e.g. Jackett on localhost) can't be reached through Tor,
+    private static func endpoint(_ host: String, _ port: Int) -> NWEndpoint {
+        .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(integerLiteral: UInt16(clamping: port)))
+    }
+
+    /// The JSON line handed to plugin processes (see Resources/nova3/swarm_run.py).
+    static func pluginNetworkConfig() throws -> Data {
+        let route = try route()
+        var obj: [String: Any] = [:]
+        switch route {
+        case .direct: break
+        case .tor(let port):
+            obj["proxy"] = ["type": "socks5", "host": "127.0.0.1", "port": port]
+        case .proxy(let p):
+            obj["proxy"] = ["type": p.kind.rawValue, "host": p.host, "port": p.port, "user": p.username, "pass": p.password]
+        }
+        return try JSONSerialization.data(withJSONObject: obj)
+    }
+
+    /// Local and private-network hosts (e.g. Jackett or Ollama on localhost) can't be reached through Tor,
     /// and stay on the LAN anyway, so they always connect directly.
     static func isLocal(_ url: URL) -> Bool {
+        if url.isFileURL { return true }
         guard let host = url.host()?.lowercased() else { return false }
         if ["localhost", "127.0.0.1", "::1"].contains(host) || host.hasSuffix(".local") || host.hasSuffix(".lan") { return true }
         let p = host.split(separator: ".").compactMap { Int($0) }
@@ -210,9 +285,19 @@ enum SearchNetwork {
     }()
 
     static func data(from url: URL) async throws -> Data {
+        try await data(for: URLRequest(url: url))
+    }
+
+    static func data(for request: URLRequest) async throws -> Data {
+        guard let url = request.url else { throw SearchError.badURL }
         let s = isLocal(url) ? direct : try session()
-        let (data, resp) = try await s.data(from: url)
-        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw SearchError.http(http.statusCode) }
+        let (data, resp) = try await s.data(for: request)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            if let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String {
+                throw SearchError.server("\(msg) (HTTP \(http.statusCode))")
+            }
+            throw SearchError.http(http.statusCode)
+        }
         return data
     }
 }

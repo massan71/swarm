@@ -10,7 +10,7 @@ struct SidebarView: View {
         List(selection: $model.sidebar) {
             Section {
                 Label("Search", systemImage: "magnifyingglass")
-                    .badge(model.searchEngine.results.count)
+                    .badge(model.searchEngine.tabs.count > 1 ? model.searchEngine.tabs.count : 0)
                     .tag(SidebarItem.search)
             }
             Section("Status") {

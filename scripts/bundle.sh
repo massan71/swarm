@@ -73,6 +73,13 @@ license_of tor Tor
 license_of libevent libevent
 license_of libscrypt libscrypt
 
+# qBittorrent search-plugin runtime (BSD files from qBittorrent's nova3, plus Swarm's runner).
+rm -rf "$APP/Contents/Resources/nova3"
+ditto "$ROOT/Resources/nova3" "$APP/Contents/Resources/nova3"
+find "$APP/Contents/Resources/nova3" -name '__pycache__' -prune -exec rm -rf {} +
+sed -n '3,28p' "$ROOT/Resources/nova3/helpers.py" > "$LIC/qBittorrent-nova3.txt"
+sed -n '3,25p' "$ROOT/Resources/nova3/socks.py" > "$LIC/PySocks.txt"
+
 codesign --force --sign - "$FW"/*.dylib
 [ -f "$APP/Contents/MacOS/tor" ] && codesign --force --sign - "$APP/Contents/MacOS/tor"
 codesign --force --sign - "$APP"

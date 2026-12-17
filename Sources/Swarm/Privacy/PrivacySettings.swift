@@ -23,6 +23,14 @@ struct PrivacySettings: Codable, Equatable {
     var proxyUsername = ""
     var bindInterface = ""          // e.g. "utun4", NetworkInterface.automaticVPN, or empty = all
     var anonymousMode = false
+    /// Optional so settings saved before this option existed still decode.
+    private var searchUsesProxy: Bool?
+
+    /// Send search (sources, plugins, Ollama Cloud) through the peer proxy when Tor is off.
+    var proxyForSearch: Bool {
+        get { searchUsesProxy ?? true }
+        set { searchUsesProxy = newValue }
+    }
 
     private static let key = "privacySettings"
 
