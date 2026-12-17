@@ -8,6 +8,17 @@ Objective-C++ bridge (`TorrentKit`). There's no separate daemon, no Web API and 
 qBittorrent adds logic on top of libtorrent (torrent state model, stop/queue semantics, resume
 data handling), TorrentKit follows qBittorrent's behaviour.
 
+## Install
+
+```bash
+brew install --cask massan71/tap/swarm
+```
+
+Requires macOS 14 (Sonoma) or later on Apple Silicon. Swarm is ad-hoc signed and not notarized;
+the cask clears the quarantine flag so it opens normally. To install by hand, download
+`Swarm-<version>.zip` from [Releases](https://github.com/massan71/swarm/releases), unzip it into
+`/Applications`, then run `xattr -dr com.apple.quarantine /Applications/Swarm.app`.
+
 ## Features
 
 - Sidebar filters (Downloading, Seeding, Completed, Stopped, Active, Errored), categories and tags
@@ -93,8 +104,11 @@ build/Swarm.app/Contents/MacOS/Swarm --selftest-search "debian" --tor --killswit
 `LIBTORRENT_PREFIX` / `BREW_PREFIX` to build against another install. The compile defines must
 match the ones libtorrent was built with (`pkg-config --cflags libtorrent-rasterbar`).
 
-## License note
+## License
 
-libtorrent is BSD-licensed and OpenSSL is Apache-2.0, so Swarm's choice of license is open. Code
-ported from qBittorrent (GPL-2.0-or-later) would make Swarm GPL; so far TorrentKit only mirrors
-qBittorrent's behaviour (for example its state mapping) and copies none of its code.
+Swarm is released under the [MIT License](LICENSE).
+
+The app bundle includes libtorrent-rasterbar (BSD-3-Clause), OpenSSL (Apache-2.0), Tor
+(BSD-3-Clause), libevent (BSD-3-Clause) and libscrypt (BSD-2-Clause); their licences are in
+`Swarm.app/Contents/Resources/ThirdPartyLicenses`. TorrentKit mirrors qBittorrent's behaviour
+(for example its torrent state model) but contains no qBittorrent code.

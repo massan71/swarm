@@ -52,6 +52,24 @@ for lib in "$FW"/*.dylib; do
   install_name_tool -add_rpath "@loader_path" "$lib" 2>/dev/null || true
 done
 
+# Licences of the bundled third-party code.
+LIC="$APP/Contents/Resources/ThirdPartyLicenses"
+mkdir -p "$LIC"
+cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
+license_of() {  # formula, output name
+  local p f
+  p="$(brew --prefix "$1" 2>/dev/null)" || return 0
+  for f in LICENSE LICENSE.txt LICENSE.md COPYING; do
+    [ -f "$p/$f" ] && { cp "$p/$f" "$LIC/$2.txt"; return 0; }
+  done
+  echo "warning: no licence file found for $1" >&2
+}
+license_of libtorrent-rasterbar libtorrent
+license_of openssl@4 OpenSSL
+license_of tor Tor
+license_of libevent libevent
+license_of libscrypt libscrypt
+
 codesign --force --sign - "$FW"/*.dylib
 [ -f "$APP/Contents/MacOS/tor" ] && codesign --force --sign - "$APP/Contents/MacOS/tor"
 codesign --force --sign - "$APP"
