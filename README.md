@@ -100,6 +100,18 @@ swift run torrentkit-smoke --persist
 build/Swarm.app/Contents/MacOS/Swarm --selftest-search "debian" --tor --killswitch
 ```
 
+### Releasing
+
+```bash
+scripts/release.sh 0.2.0 notes.md --dry-run   # build, verify, preview the cask change
+scripts/release.sh 0.2.0 notes.md             # tag, publish the GitHub release, update the cask
+```
+
+The script builds and verifies the app, publishes `Swarm-<version>.zip` as the `v<version>` release,
+then updates `version` and `sha256` in `Casks/swarm.rb` of
+[massan71/homebrew-tap](https://github.com/massan71/homebrew-tap) and pushes it. It finds the tap at
+`$HOMEBREW_TAP_DIR`, `../homebrew-tap` or where Homebrew keeps it (`brew --repository massan71/tap`).
+
 `Package.swift` reads libtorrent from `/opt/homebrew/opt/libtorrent-rasterbar`; set
 `LIBTORRENT_PREFIX` / `BREW_PREFIX` to build against another install. The compile defines must
 match the ones libtorrent was built with (`pkg-config --cflags libtorrent-rasterbar`).
